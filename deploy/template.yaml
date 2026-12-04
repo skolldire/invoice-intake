@@ -1,0 +1,137 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  invoice-intake data plane: versioned document bucket, single DynamoDB table,
+  work queue with dead-letter queue, and the SQS-triggered worker Lambda.
+  Reference only; this repository does not deploy it.
+
+Parameters:
+  Name:
+    Type: String
+    Default: invoice-intake
+  WorkerCodeBucket:
+    Type: String
+    Description: Bucket holding the worker-lambda zip (bootstrap binary for provided.al2023).
+  WorkerCodeKey:
+    Type: String
+
+Resources:
+  Documents:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${Name}-documents-${AWS::AccountId}"
+      VersioningConfiguration:
+        Status: Enabled            # confirmation requires a VersionID; readiness checks it
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-noncurrent-versions
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30
+
+  Table:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Ref Name
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: PK, AttributeType: S }
+        - { AttributeName: SK, AttributeType: S }
+        - { AttributeName: GSI1PK, AttributeType: S }
+        - { AttributeName: GSI1SK, AttributeType: S }
+      KeySchema:
+        - { AttributeName: PK, KeyType: HASH }
+        - { AttributeName: SK, KeyType: RANGE }
+      GlobalSecondaryIndexes:
+        - IndexName: gsi1
+          KeySchema:
+            - { AttributeName: GSI1PK, KeyType: HASH }
+            - { AttributeName: GSI1SK, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  DeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${Name}-queued-dlq"
+      MessageRetentionPeriod: 1209600
+
+  WorkQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${Name}-queued"
+      VisibilityTimeout: 360       # at least 6x the Lambda timeout
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt DeadLetterQueue.Arn
+        maxReceiveCount: 25        # above process.max_attempts, so the worker decides first
+
+  WorkerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - { Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: sts:AssumeRole }
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: worker
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [sqs:ReceiveMessage, sqs:DeleteMessage, sqs:ChangeMessageVisibility, sqs:GetQueueAttributes]
+                Resource: !GetAtt WorkQueue.Arn
+              - Effect: Allow
+                Action: [sqs:SendMessage, sqs:GetQueueUrl]
+                Resource: !GetAtt DeadLetterQueue.Arn
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:TransactWriteItems, dynamodb:PutItem, dynamodb:DeleteItem]
+                Resource: [!GetAtt Table.Arn, !Sub "${Table.Arn}/index/*"]
+              - Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion, s3:PutObject]
+                Resource: !Sub "${Documents.Arn}/tenants/*"
+              - Effect: Allow
+                Action: [textract:StartExpenseAnalysis, textract:GetExpenseAnalysis]
+                Resource: "*"
+              - Effect: Allow
+                Action: [bedrock:InvokeModel]
+                Resource: "*"
+
+  Worker:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${Name}-worker"
+      Runtime: provided.al2023
+      Architectures: [arm64]
+      Handler: bootstrap
+      Timeout: 60
+      MemorySize: 256
+      Role: !GetAtt WorkerRole.Arn
+      Code: { S3Bucket: !Ref WorkerCodeBucket, S3Key: !Ref WorkerCodeKey }
+      Environment:
+        Variables:
+          INVOICE_INTAKE_CONFIG: config.yaml
+
+  WorkerTrigger:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !GetAtt WorkQueue.Arn
+      FunctionName: !Ref Worker
+      BatchSize: 5
+      FunctionResponseTypes: [ReportBatchItemFailures]   # lambdaevents.SQS returns partial batch failures
+
+Outputs:
+  Bucket: { Value: !Ref Documents }
+  Table: { Value: !Ref Table }
+  Queue: { Value: !GetAtt WorkQueue.QueueName }
+  DeadLetterQueue: { Value: !GetAtt DeadLetterQueue.QueueName }

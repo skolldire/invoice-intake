@@ -1,0 +1,23 @@
+[
+  {
+    "index": 0,
+    "supplier": "Northwind Cloud Services LLC",
+    "date": "2026-11-03",
+    "tax_id": "US-84-1234567",
+    "currency": "USD",
+    "subtotal": {"text": "$1,000.00", "currency": "USD"},
+    "tax": {"text": "$80.00", "currency": "USD"},
+    "total": {"text": "$1,080.00", "currency": "USD"},
+    "items": [
+      {"description": "Hosted database, November", "quantity": "1", "price": {"text": "600.00", "currency": "USD"}},
+      {"description": "Object storage, 2 TB", "quantity": "1", "price": {"text": "250.00", "currency": "USD"}},
+      {"description": "Support plan", "quantity": "1", "price": {"text": "150.00", "currency": "USD"}}
+    ],
+    "fields": [
+      {"type": "VENDOR_NAME", "text": "Northwind Cloud Services LLC", "confidence": 99.1},
+      {"type": "INVOICE_RECEIPT_ID", "text": "NW-2026-1103", "confidence": 98.4},
+      {"type": "INVOICE_RECEIPT_DATE", "text": "2026-11-03", "confidence": 97.2},
+      {"type": "TOTAL", "text": "$1,080.00", "confidence": 99.5}
+    ]
+  }
+]
