@@ -9,7 +9,6 @@ import (
 	"github.com/skolldire/invoice-intake/internal/domain/invoice"
 )
 
-// pager serves 1-row pages of food receipts with a single invoice at the end.
 type pager struct{ reads int }
 
 func (p *pager) Page(_ context.Context, _ invoice.TenantID, month invoice.Month, cursor string, size int) ([]port.ListingRow, string, error) {

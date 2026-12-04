@@ -6,13 +6,13 @@ COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod GOWORK=off go mod download
 COPY . .
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    GOWORK=off CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/invoice-intake ./cmd/invoice-intake
+    GOWORK=off CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/api ./cmd/api
 
 FROM scratch
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
-COPY --from=build /out/invoice-intake /app/invoice-intake
+COPY --from=build /out/api /app/api
 COPY deploy/config /app/deploy/config
 WORKDIR /app
 USER 65532:65532
 EXPOSE 8080 8081
-ENTRYPOINT ["/app/invoice-intake"]
+ENTRYPOINT ["/app/api"]

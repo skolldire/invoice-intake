@@ -1,4 +1,3 @@
-// Package s3 implements port.ObjectStore with aws/storage.
 package s3
 
 import (
@@ -16,19 +15,16 @@ import (
 	"github.com/skolldire/invoice-intake/internal/application/port"
 )
 
-// Store keeps uploads and artifacts in one versioned bucket.
 type Store struct {
 	client *storage.Client
 	bucket string
 	now    func() time.Time
 }
 
-// New wires the store.
 func New(client *storage.Client, bucket string, now func() time.Time) *Store {
 	return &Store{client, bucket, now}
 }
 
-// PresignUpload signs a PUT bound to the declared size and SHA-256.
 func (s *Store) PresignUpload(ctx context.Context, key string, size int64, sha256 string, ttl time.Duration) (port.PresignedUpload, error) {
 	up, err := s.client.PresignUpload(ctx, key, storage.UploadSpec{Size: size, SHA256: sha256}, ttl)
 	if err != nil {
@@ -37,7 +33,6 @@ func (s *Store) PresignUpload(ctx context.Context, key string, size int64, sha25
 	return port.PresignedUpload{URL: up.URL, Method: "PUT", Headers: up.Headers, ExpiresAt: s.now().Add(ttl).UTC()}, nil
 }
 
-// Confirm checks size and full-object SHA-256 and returns the stored version.
 func (s *Store) Confirm(ctx context.Context, key string, size int64, sha256 string) (port.ConfirmedObject, error) {
 	c, err := s.client.ConfirmUpload(ctx, key, storage.UploadSpec{Size: size, SHA256: sha256})
 	switch {
@@ -51,7 +46,6 @@ func (s *Store) Confirm(ctx context.Context, key string, size int64, sha256 stri
 	return port.ConfirmedObject{VersionID: c.VersionID, ETag: c.ETag}, nil
 }
 
-// Head reads the first n bytes of an exact version.
 func (s *Store) Head(ctx context.Context, key, versionID string, n int64) ([]byte, error) {
 	end := n - 1
 	d, err := s.client.OpenWithOptions(ctx, key, storage.OpenOptions{VersionID: versionID, Range: &storage.ByteRange{Start: 0, End: &end}})
@@ -65,13 +59,10 @@ func (s *Store) Head(ctx context.Context, key, versionID string, n int64) ([]byt
 	return io.ReadAll(io.LimitReader(d.Body, n))
 }
 
-// PutArtifact stores a JSON artifact.
 func (s *Store) PutArtifact(ctx context.Context, key string, v any) error {
 	return storage.PutJSON(ctx, s.client, key, v)
 }
 
-// CheckVersioning fails unless bucket versioning is enabled. aws/storage has no
-// versioning operation, so this readiness probe uses the native client.
 func (s *Store) CheckVersioning(ctx context.Context) error {
 	out, err := s.client.Raw().GetBucketVersioning(ctx, &sdk.GetBucketVersioningInput{Bucket: aws.String(s.bucket)})
 	if err != nil {

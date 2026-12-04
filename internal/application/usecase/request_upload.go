@@ -1,4 +1,3 @@
-// Package usecase implements the application operations of invoice-intake.
 package usecase
 
 import (
@@ -15,48 +14,40 @@ import (
 	"github.com/skolldire/invoice-intake/internal/domain/invoice"
 )
 
-// magic is the leading signature of each accepted document type.
 var magic = map[string]string{
 	"application/pdf": "%PDF-",
 	"image/png":       "\x89PNG\r\n\x1a\n",
 	"image/jpeg":      "\xff\xd8\xff",
 }
 
-// DocumentKey is the S3 key of an uploaded document.
 func DocumentKey(t invoice.TenantID, id invoice.ID) string {
 	return fmt.Sprintf("tenants/%s/invoices/%s/document", t, id)
 }
 
-// ArtifactKey is the S3 key of the full extraction.
 func ArtifactKey(t invoice.TenantID, id invoice.ID) string {
 	return fmt.Sprintf("tenants/%s/invoices/%s/extraction.json", t, id)
 }
 
-// UploadConfig bounds what a client may upload.
 type UploadConfig struct {
 	MaxBytes int64
 	URLTTL   time.Duration
 }
 
-// RequestUploadInput is a reservation request.
 type RequestUploadInput struct {
 	Tenant         invoice.TenantID
 	IdempotencyKey string
 	Kind           invoice.Kind
 	Size           int64
-	SHA256         string // padded standard base64 of the raw digest
+	SHA256         string
 	MIME           string
 }
 
-// RequestUploadOutput carries the reserved invoice and, while it still awaits
-// its document, a freshly signed upload.
 type RequestUploadOutput struct {
 	Invoice invoice.Invoice
 	Upload  *port.PresignedUpload
 	Replay  bool
 }
 
-// RequestUpload reserves an invoice and signs a direct upload.
 type RequestUpload struct {
 	repo  port.InvoiceReservations
 	store port.ObjectStore
@@ -65,13 +56,10 @@ type RequestUpload struct {
 	newID func() invoice.ID
 }
 
-// NewRequestUpload wires the use case.
 func NewRequestUpload(repo port.InvoiceReservations, store port.ObjectStore, cfg UploadConfig, now func() time.Time, newID func() invoice.ID) *RequestUpload {
 	return &RequestUpload{repo, store, cfg, now, newID}
 }
 
-// Execute validates the declaration, reserves the invoice and signs the upload.
-// Repeating it with the same key and body renews the URL for the same invoice.
 func (u *RequestUpload) Execute(ctx context.Context, in RequestUploadInput) (RequestUploadOutput, error) {
 	if err := u.validate(in); err != nil {
 		return RequestUploadOutput{}, err

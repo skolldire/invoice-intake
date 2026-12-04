@@ -9,9 +9,6 @@ import (
 	engine "github.com/skolldire/go-engine/llm"
 )
 
-// RulesProvider is the default local model: a deterministic keyword classifier
-// behind the same structured-provider port, so the prompt, schema and
-// validation path run exactly as with a real model.
 type RulesProvider struct{}
 
 var rules = []struct {
@@ -25,7 +22,6 @@ var rules = []struct {
 	{"office", []string{"paper", "printer", "office", "stationery", "desk", "toner"}},
 }
 
-// ConverseStructured reads the document data block and answers with a rule match.
 func (RulesProvider) ConverseStructured(_ context.Context, in engine.Input, _ engine.GenerationOptions) (json.RawMessage, engine.Summary, error) {
 	start, end := strings.Index(in.Prompt, "\n"), strings.LastIndex(in.Prompt, "\n")
 	var d promptData
@@ -33,7 +29,7 @@ func (RulesProvider) ConverseStructured(_ context.Context, in engine.Input, _ en
 		return nil, engine.Summary{}, engine.ErrInvalidInput
 	}
 	out := output{Category: "other", VendorNormalized: normalizeVendor(d.Vendor), Anomalies: []string{}}
-	// The vendor decides first, so words inside line items cannot override it.
+
 	for _, text := range []string{d.Vendor, strings.Join(d.Items, " ")} {
 		if c := match(strings.ToLower(text)); c != "" {
 			out.Category = c

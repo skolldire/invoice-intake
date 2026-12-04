@@ -38,7 +38,6 @@ func (objects) Head(context.Context, string, string, int64) ([]byte, error) {
 }
 func (objects) PutArtifact(context.Context, string, any) error { return nil }
 
-// side is one transport's world: its own store and the same use case wiring.
 type side struct {
 	store   *memory.Store
 	handler sqsadapter.Handler
@@ -94,9 +93,6 @@ func (d *deadLetters) add(reason string) {
 	d.reasons = append(d.reasons, reason)
 }
 
-// TestPollingAndLambdaShareHandlerSemantics processes the same message through
-// SQS polling on the AWS Emulator and through a Lambda SQS event, and checks the
-// same domain result, the same inbox deduplication and the same error classes.
 func TestPollingAndLambdaShareHandlerSemantics(t *testing.T) {
 	session := testenv.Session(t)
 	ctx := t.Context()
@@ -109,7 +105,6 @@ func TestPollingAndLambdaShareHandlerSemantics(t *testing.T) {
 	polling, lambda := newSide(t), newSide(t)
 	pollDead, lambdaDead := &deadLetters{}, &deadLetters{}
 
-	// Polling: the first delivery sees IN_PROGRESS and is redelivered after the retry delay.
 	body, _ := json.Marshal(polling.msg)
 	if _, err := client.Send(ctx, body, map[string]string{"event_id": polling.msg.EventID}); err != nil {
 		t.Fatal(err)
@@ -118,7 +113,7 @@ func TestPollingAndLambdaShareHandlerSemantics(t *testing.T) {
 	if _, err := client.Send(ctx, invalid, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Send(ctx, body, nil); err != nil { // duplicate delivery of the same event
+	if _, err := client.Send(ctx, body, nil); err != nil {
 		t.Fatal(err)
 	}
 	var pollErrs []error
@@ -132,7 +127,7 @@ func TestPollingAndLambdaShareHandlerSemantics(t *testing.T) {
 	go func() {
 		for consumeCtx.Err() == nil {
 			if inv, _, _ := polling.store.Load(ctx, "acme", "abcdef0123456789"); inv.Status.Terminal() && pollDead.count() == 1 {
-				time.Sleep(3 * time.Second) // let the duplicate arrive
+				time.Sleep(3 * time.Second)
 				stop()
 			}
 			time.Sleep(100 * time.Millisecond)
@@ -140,7 +135,6 @@ func TestPollingAndLambdaShareHandlerSemantics(t *testing.T) {
 	}()
 	_ = queue.ConsumeJSON(consumeCtx, client, polling.handler.Handle, opts)
 
-	// Lambda: same messages as one batch, then redelivery of the pending record.
 	lopts := lambdaevents.SQSOptions{Config: lambdaevents.DefaultConfig()}
 	lopts.Dependencies.DeadLetter = func(_ context.Context, d lambdaevents.Delivery) error { lambdaDead.add(d.Reason); return nil }
 	fn := lambdaevents.SQS(lambda.handler.Handle, lopts)
@@ -175,12 +169,11 @@ func TestPollingAndLambdaShareHandlerSemantics(t *testing.T) {
 			t.Fatalf("unexpected polling error %v", err)
 		}
 	}
-	if pVer != 4 { // reserve, queue, start, process; duplicates add no version
+	if pVer != 4 {
 		t.Fatalf("duplicate deliveries changed state: version %d", pVer)
 	}
 }
 
-// TestClassifyIsTransportIndependent pins which errors are permanent.
 func TestClassifyIsTransportIndependent(t *testing.T) {
 	for _, err := range []error{port.ErrNotFound, port.ErrEventConflict, invoice.ErrInvalid} {
 		if !queue.IsPermanent(sqsadapter.Classify(err)) {

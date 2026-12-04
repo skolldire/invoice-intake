@@ -7,10 +7,8 @@ import (
 	"time"
 )
 
-// Month is a calendar month in YYYY-MM form.
 type Month string
 
-// ParseMonth validates a YYYY-MM month.
 func ParseMonth(s string) (Month, error) {
 	if _, err := time.Parse("2006-01", s); err != nil {
 		return "", fmt.Errorf("%w: month", ErrInvalid)
@@ -18,11 +16,8 @@ func ParseMonth(s string) (Month, error) {
 	return Month(s), nil
 }
 
-// MonthOf returns the month of a YYYY-MM-DD date.
 func MonthOf(date string) Month { return Month(date[:7]) }
 
-// MonthlyDelta is the contribution of one terminal invoice to its month's totals.
-// It is applied once, in the same transaction as the terminal state.
 type MonthlyDelta struct {
 	Month    Month    `json:"month"`
 	Outcome  Status   `json:"outcome"`
@@ -32,12 +27,10 @@ type MonthlyDelta struct {
 	Minor    int64    `json:"minor"`
 }
 
-// Bucket identifies the totals row a delta is added to.
 func (d MonthlyDelta) Bucket() string {
 	return string(d.Outcome) + "#" + d.Currency + "#" + string(d.Category)
 }
 
-// MonthlyDelta derives the totals contribution of a terminal invoice.
 func (i Invoice) MonthlyDelta() (MonthlyDelta, bool) {
 	if !i.Status.Terminal() {
 		return MonthlyDelta{}, false
@@ -51,7 +44,6 @@ func (i Invoice) MonthlyDelta() (MonthlyDelta, bool) {
 	return d, true
 }
 
-// CurrencyTotal sums processed documents of one currency. Currencies are never converted.
 type CurrencyTotal struct {
 	Currency   string             `json:"currency"`
 	Count      int64              `json:"count"`
@@ -59,7 +51,6 @@ type CurrencyTotal struct {
 	ByCategory map[Category]int64 `json:"by_category"`
 }
 
-// MonthlyReport aggregates processed documents by currency and category.
 type MonthlyReport struct {
 	Month        Month           `json:"month"`
 	Currencies   []CurrencyTotal `json:"currencies"`
@@ -67,7 +58,6 @@ type MonthlyReport struct {
 	Failed       int64           `json:"failed"`
 }
 
-// BuildMonthlyReport folds the month's totals rows into a report.
 func BuildMonthlyReport(month Month, rows []MonthlyDelta) MonthlyReport {
 	r := MonthlyReport{Month: month, Currencies: []CurrencyTotal{}}
 	index := map[string]int{}

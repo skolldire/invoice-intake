@@ -1,6 +1,3 @@
-// Package llm implements port.Classifier with llm.ConverseJSONWithUsage over
-// any structured provider (Bedrock, an OpenAI-compatible endpoint such as
-// Ollama, or the local rules fake).
 package llm
 
 import (
@@ -16,8 +13,6 @@ import (
 	"github.com/skolldire/invoice-intake/internal/domain/invoice"
 )
 
-// PromptVersion is stored with every classification. Change it whenever the
-// system prompt, the data block or the schema changes.
 const PromptVersion = "classify-v1"
 
 const systemPrompt = `You classify business expense documents.
@@ -42,27 +37,22 @@ type output struct {
 	Anomalies        []string `json:"anomalies"`
 }
 
-// Config bounds each model call.
 type Config struct {
 	Timeout   time.Duration `mapstructure:"timeout"`
 	MaxTokens int32         `mapstructure:"max_tokens"`
-	// Temperature is sent as zero unless the provider rejects the setting.
+
 	OmitTemperature bool `mapstructure:"omit_temperature"`
 }
 
-// Classifier asks the model for a validated classification.
 type Classifier struct {
 	provider engine.StructuredProvider
 	cfg      Config
 }
 
-// New wires the classifier.
 func New(provider engine.StructuredProvider, cfg Config) *Classifier {
 	return &Classifier{provider, cfg}
 }
 
-// Classify sends only the fields needed to classify. An invalid output is
-// retried once; throttling is reported separately with its Retry-After.
 func (c *Classifier) Classify(ctx context.Context, in port.ClassificationInput) (invoice.Classification, error) {
 	data, err := json.Marshal(documentData(in))
 	if err != nil {

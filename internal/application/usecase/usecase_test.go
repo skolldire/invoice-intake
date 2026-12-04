@@ -204,7 +204,7 @@ func TestProcessEndToEndAndDuplicateDelivery(t *testing.T) {
 	if h.objects.artifacts[usecase.ArtifactKey("acme", inv.ID)] == nil {
 		t.Fatal("full extraction not stored")
 	}
-	// A redelivery after the terminal commit calls no provider and changes nothing.
+
 	starts, calls := h.ext.starts, h.cls.calls
 	if err := h.process.Execute(ctx, input(inv, 2)); err != nil {
 		t.Fatal(err)
@@ -239,8 +239,6 @@ func TestReusedEventIDWithDifferentPayloadConflicts(t *testing.T) {
 	}
 }
 
-// losingStore drops the first start checkpoint, as if the process crashed
-// after Textract accepted the job and before the transaction committed.
 type losingStore struct {
 	*memory.Store
 	lost bool

@@ -12,7 +12,6 @@ import (
 	"github.com/skolldire/invoice-intake/internal/domain/invoice"
 )
 
-// objects is an in-memory versioned bucket.
 type objects struct {
 	mu          sync.Mutex
 	data        map[string][]byte
@@ -67,7 +66,6 @@ func (o *objects) PutArtifact(_ context.Context, key string, v any) error {
 	return nil
 }
 
-// extractor returns ext after pending polls; the same token returns the same job.
 type extractor struct {
 	mu       sync.Mutex
 	ext      invoice.Extraction
@@ -104,7 +102,6 @@ func (e *extractor) Collect(_ context.Context, id string) (invoice.Extraction, e
 	return e.ext, nil
 }
 
-// classifier replays scripted results.
 type classifier struct {
 	mu      sync.Mutex
 	results []error

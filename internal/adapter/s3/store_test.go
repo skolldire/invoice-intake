@@ -43,7 +43,6 @@ func bucket(t *testing.T, versioned bool) *s3.Store {
 	return s3.New(c, name, time.Now)
 }
 
-// put uploads like a client: the presigned URL, the returned headers and the bytes.
 func put(t *testing.T, up port.PresignedUpload, body []byte) int {
 	t.Helper()
 	pem, err := os.ReadFile(os.Getenv("AWS_CA_BUNDLE"))
@@ -99,7 +98,7 @@ func TestVerifiedUploadOnEmulator(t *testing.T) {
 	if err != nil || string(head) != "%PDF-" {
 		t.Fatalf("head %q %v", head, err)
 	}
-	// A later overwrite must not change what the confirmed version reads.
+
 	up2, _ := store.PresignUpload(ctx, key, 9, digest([]byte("PNGxxxxxx")), time.Minute)
 	put(t, up2, []byte("PNGxxxxxx"))
 	if head, _ := store.Head(ctx, key, obj.VersionID, 5); string(head) != "%PDF-" {

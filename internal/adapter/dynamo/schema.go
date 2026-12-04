@@ -11,7 +11,6 @@ import (
 	ddbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
-// CreateTable creates (idempotently) the single table with string PK/SK and the GSI1 index.
 func CreateTable(ctx context.Context, db *dynamodb.Client, name string) error {
 	s := func(n string) ddbtypes.AttributeDefinition {
 		return ddbtypes.AttributeDefinition{AttributeName: aws.String(n), AttributeType: ddbtypes.ScalarAttributeTypeS}

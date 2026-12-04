@@ -33,7 +33,7 @@ Operations listen separately: `GET /live` and `GET /ready`. Readiness checks buc
 
 ## One binary, configured by environment
 
-There is a single entry point, `cmd/invoice-intake`, built into a single image. Configuration uses go-engine `config/viper` and `config/env`:
+There is a single entry point, `cmd/api`, built into a single image. Configuration uses go-engine `config/viper` and `config/env`:
 
 1. `deploy/config/base.yaml`, shared by every environment;
 2. `deploy/config/<env>.yaml`, where `<env>` is `INVOICE_INTAKE_ENV` (`local`, `prod`, …; required);
@@ -109,7 +109,7 @@ When the new versions ship: update `go.mod`, replace the TODOs with the publishe
 ## Layout
 
 ```
-cmd/invoice-intake                            the only entry point; roles come from configuration
+cmd/api                                       the only entry point; roles come from configuration
 internal/domain/invoice                       aggregate, Kind, states, Money, categories, anomalies (stdlib only)
 internal/application/{port,usecase}           ports and the six use cases
 internal/adapter/{http,sqs,event,dynamo,memory,listing,relay,s3,textract,llm}

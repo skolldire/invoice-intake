@@ -1,11 +1,3 @@
-// Package memory is the provisional, in-process implementation of the
-// persistence ports. It keeps the same atomicity the DynamoDB adapter will
-// have once go-engine publishes durable creation and extra transaction rows:
-// every method applies all of its writes under one lock or none of them.
-//
-// shortcut: state lives in process memory, so api, relay and worker must run in
-// one process (INVOICE_INTAKE_ENV=local runs them together); switch to the DynamoDB adapter when go-engine ships
-// durable.Create and extra rows for Stage/ApplyOnce.
 package memory
 
 import (
@@ -36,8 +28,6 @@ type idempotency struct {
 	requestHash string
 }
 
-// Store implements port.InvoiceReservations, port.InvoiceStore, listing.Pager,
-// the monthly totals read and the relay store.
 type Store struct {
 	mu       sync.Mutex
 	states   map[string]state
@@ -46,18 +36,16 @@ type Store struct {
 	outbox   map[string][]outbox.Event
 	inbox    map[string][32]byte
 	signals  map[string]bool
-	listing  map[string]port.ListingRow // by aggregate; the month partition is in the row
+	listing  map[string]port.ListingRow
 	totals   map[string]invoice.MonthlyDelta
 }
 
-// New returns an empty store.
 func New() *Store {
 	return &Store{states: map[string]state{}, idem: map[string]idempotency{}, registry: map[string]time.Time{},
 		outbox: map[string][]outbox.Event{}, inbox: map[string][32]byte{}, signals: map[string]bool{},
 		listing: map[string]port.ListingRow{}, totals: map[string]invoice.MonthlyDelta{}}
 }
 
-// Reserve writes state, idempotency record and registry entry together.
 func (s *Store) Reserve(_ context.Context, inv invoice.Invoice, idem port.Idempotency) (invoice.Invoice, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -83,7 +71,6 @@ func (s *Store) Reserve(_ context.Context, inv invoice.Invoice, idem port.Idempo
 	return inv, false, nil
 }
 
-// Load returns the state and its optimistic version.
 func (s *Store) Load(_ context.Context, t invoice.TenantID, id invoice.ID) (invoice.Invoice, int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -100,7 +87,6 @@ func (s *Store) load(agg string) (invoice.Invoice, int64, error) {
 	return inv, st.version, err
 }
 
-// StageQueued commits state, outbox event and rows. Monthly totals are refused here.
 func (s *Store) StageQueued(_ context.Context, inv invoice.Invoice, expected int64, headers map[string]string, rows port.TxRows) error {
 	if rows.Monthly != nil {
 		return errors.New("memory: monthly totals change only with ApplyOnce")
@@ -128,7 +114,6 @@ func (s *Store) StageQueued(_ context.Context, inv invoice.Invoice, expected int
 	return nil
 }
 
-// ApplyOnce commits state, inbox marker and rows, or reports a replay.
 func (s *Store) ApplyOnce(_ context.Context, inv invoice.Invoice, expected int64, consumer, eventID string, payload []byte, rows port.TxRows) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -185,8 +170,6 @@ func (s *Store) apply(agg string, t invoice.TenantID, rows port.TxRows) {
 	}
 }
 
-// Page emulates a descending query of one month partition. The cursor is the
-// last sort key returned, like DynamoDB's LastEvaluatedKey.
 func (s *Store) Page(_ context.Context, t invoice.TenantID, month invoice.Month, cursor string, size int) ([]port.ListingRow, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -204,7 +187,6 @@ func (s *Store) Page(_ context.Context, t invoice.TenantID, month invoice.Month,
 	return rows[:size], rows[size-1].Sort, nil
 }
 
-// MonthlyTotals returns the month's totals rows.
 func (s *Store) MonthlyTotals(_ context.Context, t invoice.TenantID, month invoice.Month) ([]invoice.MonthlyDelta, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -218,14 +200,12 @@ func (s *Store) MonthlyTotals(_ context.Context, t invoice.TenantID, month invoi
 	return out, nil
 }
 
-// Signals lists aggregates whose outbox should be dispatched promptly.
 func (s *Store) Signals(_ context.Context, cursor string, limit int) ([]string, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return page(s.signals, cursor, limit)
 }
 
-// ClearSignal removes a dispatch signal.
 func (s *Store) ClearSignal(_ context.Context, agg string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -233,14 +213,12 @@ func (s *Store) ClearSignal(_ context.Context, agg string) error {
 	return nil
 }
 
-// Registered lists every reserved aggregate not yet retired.
 func (s *Store) Registered(_ context.Context, cursor string, limit int) ([]string, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return page(s.registry, cursor, limit)
 }
 
-// Dispatch publishes pending events in order and removes each after its publish succeeds.
 func (s *Store) Dispatch(ctx context.Context, agg string, publisher outbox.Publisher) error {
 	for {
 		s.mu.Lock()
@@ -263,7 +241,6 @@ func (s *Store) Dispatch(ctx context.Context, agg string, publisher outbox.Publi
 	}
 }
 
-// Status returns an aggregate's status and reservation time.
 func (s *Store) Status(_ context.Context, agg string) (invoice.Status, time.Time, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -271,7 +248,6 @@ func (s *Store) Status(_ context.Context, agg string) (invoice.Status, time.Time
 	return inv.Status, inv.CreatedAt, err
 }
 
-// Retire removes a registry entry once nothing remains to dispatch.
 func (s *Store) Retire(_ context.Context, agg string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -281,7 +257,6 @@ func (s *Store) Retire(_ context.Context, agg string) error {
 	return nil
 }
 
-// Ping reports the store as reachable.
 func (s *Store) Ping(context.Context) error { return nil }
 
 func page[V any](m map[string]V, cursor string, limit int) ([]string, string, error) {

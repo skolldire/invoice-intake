@@ -1,5 +1,3 @@
-// Package app assembles adapters and use cases for every composition root.
-// AWS and go-engine types stay here and in the adapters.
 package app
 
 import (
@@ -45,7 +43,6 @@ import (
 	"github.com/skolldire/invoice-intake/internal/domain/invoice"
 )
 
-// store is everything persistence provides.
 type store interface {
 	port.InvoiceReservations
 	port.InvoiceStore
@@ -55,7 +52,6 @@ type store interface {
 	Ping(context.Context) error
 }
 
-// App holds the shared dependencies of one process.
 type App struct {
 	Cfg     config.Config
 	Log     *slog.Logger
@@ -67,7 +63,6 @@ type App struct {
 	now     func() time.Time
 }
 
-// New loads the session and the adapters the configuration selects.
 func New(ctx context.Context, cfg config.Config) (*App, error) {
 	log, err := logging.New(cfg.Logging, logging.Dependencies{Output: os.Stdout, Attrs: []slog.Attr{slog.String("service", "invoice-intake")}})
 	if err != nil {
@@ -126,8 +121,6 @@ func (a *App) query() listing.Query {
 	return listing.Query{Walker: listing.Walker{Pager: a.store, MaxReads: a.Cfg.Listing.MaxIndexPages}, Totals: a.store}
 }
 
-// API returns the public handler and the operations handler (/live, /ready).
-// Readiness fails while the bucket is not versioned or the store is unreachable.
 func (a *App) API() (http.Handler, http.Handler, error) {
 	uc := httpadapter.UseCases{
 		Request: usecase.NewRequestUpload(a.store, a.objects, usecase.UploadConfig{MaxBytes: a.Cfg.Upload.MaxBytes, URLTTL: a.Cfg.Upload.URLTTL}, a.now, newID),
@@ -155,12 +148,10 @@ func (a *App) API() (http.Handler, http.Handler, error) {
 	return api, ops, err
 }
 
-// Relay returns the outbox relay publishing to the main queue.
 func (a *App) Relay() *relay.Relay {
 	return relay.New(a.store, sqsadapter.Publisher(a.queue), a.Cfg.Relay, a.now, a.Log)
 }
 
-// Handler returns the delivery handler shared by polling and Lambda.
 func (a *App) Handler() (sqsadapter.Handler, error) {
 	ext, err := a.extractor(a.session)
 	if err != nil {
@@ -220,7 +211,6 @@ func (a *App) classifier(session *core.Session) (port.Classifier, error) {
 	return llmadapter.New(provider, a.Cfg.Classifier.LLM), nil
 }
 
-// ConsumeOptions configures polling; permanent failures go to the DLQ.
 func (a *App) ConsumeOptions() queue.ConsumeOptions {
 	o := queue.DefaultConsumeOptions()
 	w := a.Cfg.Worker
@@ -234,7 +224,6 @@ func (a *App) ConsumeOptions() queue.ConsumeOptions {
 	return o
 }
 
-// LambdaOptions configures the Lambda adapter with the same DLQ policy.
 func (a *App) LambdaOptions() lambdaevents.SQSOptions {
 	c := lambdaevents.DefaultConfig()
 	c.DeadlineMargin = a.Cfg.Worker.LambdaMargin
@@ -242,8 +231,6 @@ func (a *App) LambdaOptions() lambdaevents.SQSOptions {
 	return lambdaevents.SQSOptions{Config: c}
 }
 
-// Run starts every task and returns when ctx ends or the first task fails,
-// after the others have stopped.
 func Run(ctx context.Context, tasks ...func(context.Context) error) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -264,7 +251,6 @@ func Run(ctx context.Context, tasks ...func(context.Context) error) error {
 	return errors.Join(all...)
 }
 
-// Load reads the configuration from the environment and builds the application.
 func Load(ctx context.Context) (*App, error) {
 	cfg, err := config.Load(ctx, os.LookupEnv)
 	if err != nil {
@@ -273,8 +259,6 @@ func Load(ctx context.Context) (*App, error) {
 	return New(ctx, cfg)
 }
 
-// Start runs the configured roles until ctx ends. worker-lambda hands the
-// process to the Lambda runtime; the other roles run side by side.
 func (a *App) Start(ctx context.Context) error {
 	a.Log.InfoContext(ctx, "starting", "environment", a.Cfg.Environment, "roles", a.Cfg.Roles, "persistence", a.Cfg.Persistence)
 	if slices.Contains(a.Cfg.Roles, config.RoleWorkerLambda) {
@@ -293,7 +277,6 @@ func (a *App) Start(ctx context.Context) error {
 	return Run(ctx, tasks...)
 }
 
-// Serve runs the API and the operations listeners.
 func (a *App) Serve(ctx context.Context) error {
 	api, ops, err := a.API()
 	if err != nil {
@@ -305,7 +288,6 @@ func (a *App) Serve(ctx context.Context) error {
 		func(ctx context.Context) error { return router.Serve(ctx, a.Cfg.Operations, ops) })
 }
 
-// Work consumes the main queue by polling.
 func (a *App) Work(ctx context.Context) error {
 	h, err := a.Handler()
 	if err != nil {
@@ -315,7 +297,6 @@ func (a *App) Work(ctx context.Context) error {
 	return queue.ConsumeJSON(ctx, a.queue, h.Handle, a.ConsumeOptions())
 }
 
-// RunRelay dispatches the outbox until ctx ends.
 func (a *App) RunRelay(ctx context.Context) error {
 	a.Log.Info("relay running")
 	return a.Relay().Run(ctx)

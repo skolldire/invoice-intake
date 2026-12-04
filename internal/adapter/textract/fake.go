@@ -14,7 +14,6 @@ import (
 //go:embed fixtures/*.json
 var fixtures embed.FS
 
-// Fixture loads an embedded expense fixture ("invoice" or "receipt").
 func Fixture(name string) ([]textract.Invoice, error) {
 	raw, err := fixtures.ReadFile("fixtures/" + name + ".json")
 	if err != nil {
@@ -24,13 +23,7 @@ func Fixture(name string) ([]textract.Invoice, error) {
 	return docs, json.Unmarshal(raw, &docs)
 }
 
-// FakeAPI stands in for asynchronous Textract locally; the AWS Emulator
-// answers 501 to StartExpenseAnalysis. Like the service, the same client token
-// returns the same job ID. Each job reports IN_PROGRESS for PendingPolls polls,
-// then returns its fixture over two pages so pagination is exercised.
 type FakeAPI struct {
-	// Read returns the first bytes of an object version; documents that contain
-	// "receipt" get the receipt fixture, others the invoice fixture.
 	Read         func(ctx context.Context, key, versionID string) ([]byte, error)
 	PendingPolls int
 
@@ -43,7 +36,6 @@ type fakeJob struct {
 	polls int
 }
 
-// StartExpenseAnalysis creates or returns the job for a client token.
 func (f *FakeAPI) StartExpenseAnalysis(ctx context.Context, src textract.ExpenseSource) (string, error) {
 	id := "fake-" + src.ClientToken
 	f.mu.Lock()
@@ -75,8 +67,6 @@ func (f *FakeAPI) StartExpenseAnalysis(ctx context.Context, src textract.Expense
 	return id, nil
 }
 
-// GetExpenseAnalysis reports progress, then pages: cursor "" holds the summary
-// and the first half of the items, cursor "2" the rest.
 func (f *FakeAPI) GetExpenseAnalysis(_ context.Context, id, cursor string, _ int32) (textract.ExpensePage, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

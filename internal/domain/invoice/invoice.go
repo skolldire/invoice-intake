@@ -1,5 +1,3 @@
-// Package invoice holds the Invoice aggregate: any expense document received for
-// a tenant, either an invoice or a receipt. It depends only on the standard library.
 package invoice
 
 import (
@@ -10,16 +8,13 @@ import (
 )
 
 var (
-	// ErrInvalid reports a value rejected by a domain rule.
 	ErrInvalid = errors.New("invoice: invalid value")
-	// ErrTransition reports a state change not allowed from the current status.
+
 	ErrTransition = errors.New("invoice: invalid status transition")
 )
 
-// TenantID identifies the owner of an invoice.
 type TenantID string
 
-// ID identifies an invoice within its tenant.
 type ID string
 
 var (
@@ -27,7 +22,6 @@ var (
 	idPattern     = regexp.MustCompile(`^[a-z0-9]{8,64}$`)
 )
 
-// ParseTenantID validates a tenant identifier.
 func ParseTenantID(s string) (TenantID, error) {
 	if !tenantPattern.MatchString(s) {
 		return "", fmt.Errorf("%w: tenant id", ErrInvalid)
@@ -35,7 +29,6 @@ func ParseTenantID(s string) (TenantID, error) {
 	return TenantID(s), nil
 }
 
-// ParseID validates an invoice identifier.
 func ParseID(s string) (ID, error) {
 	if !idPattern.MatchString(s) {
 		return "", fmt.Errorf("%w: invoice id", ErrInvalid)
@@ -43,7 +36,6 @@ func ParseID(s string) (ID, error) {
 	return ID(s), nil
 }
 
-// Kind distinguishes an invoice from a receipt.
 type Kind string
 
 const (
@@ -51,7 +43,6 @@ const (
 	KindReceipt Kind = "receipt"
 )
 
-// ParseKind validates a document kind.
 func ParseKind(s string) (Kind, error) {
 	switch k := Kind(s); k {
 	case KindInvoice, KindReceipt:
@@ -60,7 +51,6 @@ func ParseKind(s string) (Kind, error) {
 	return "", fmt.Errorf("%w: kind", ErrInvalid)
 }
 
-// Status is the processing state of an invoice.
 type Status string
 
 const (
@@ -71,10 +61,8 @@ const (
 	StatusFailed        Status = "failed"
 )
 
-// Terminal reports whether no further transition is possible.
 func (s Status) Terminal() bool { return s == StatusProcessed || s == StatusFailed }
 
-// Upload describes the expected and, once confirmed, the stored document.
 type Upload struct {
 	Key       string `json:"key"`
 	MIME      string `json:"mime"`
@@ -84,7 +72,6 @@ type Upload struct {
 	ETag      string `json:"etag,omitempty"`
 }
 
-// Invoice is the aggregate root.
 type Invoice struct {
 	TenantID       TenantID        `json:"tenant_id"`
 	ID             ID              `json:"id"`
@@ -103,7 +90,6 @@ type Invoice struct {
 	CompletedAt    time.Time       `json:"completed_at,omitzero"`
 }
 
-// New reserves an invoice that waits for its document upload.
 func New(tenant TenantID, id ID, kind Kind, upload Upload, now time.Time) (Invoice, error) {
 	if tenant == "" || id == "" || kind == "" || upload.Key == "" || upload.Size <= 0 || upload.SHA256 == "" || upload.MIME == "" {
 		return Invoice{}, fmt.Errorf("%w: incomplete reservation", ErrInvalid)
@@ -111,7 +97,6 @@ func New(tenant TenantID, id ID, kind Kind, upload Upload, now time.Time) (Invoi
 	return Invoice{TenantID: tenant, ID: id, Kind: kind, Status: StatusPendingUpload, Upload: upload, CreatedAt: now.UTC()}, nil
 }
 
-// Queue records the verified object version and the event that announces it.
 func (i *Invoice) Queue(versionID, etag, eventID string, now time.Time) error {
 	if i.Status != StatusPendingUpload {
 		return fmt.Errorf("%w: %s to %s", ErrTransition, i.Status, StatusQueued)
@@ -123,7 +108,6 @@ func (i *Invoice) Queue(versionID, etag, eventID string, now time.Time) error {
 	return nil
 }
 
-// StartProcessing records the extraction job that is now running.
 func (i *Invoice) StartProcessing(jobID string, now time.Time) error {
 	if i.Status != StatusQueued {
 		return fmt.Errorf("%w: %s to %s", ErrTransition, i.Status, StatusProcessing)
@@ -135,7 +119,6 @@ func (i *Invoice) StartProcessing(jobID string, now time.Time) error {
 	return nil
 }
 
-// Complete stores the bounded extraction and classification and derives anomalies.
 func (i *Invoice) Complete(ext Extraction, cls Classification, now time.Time) error {
 	if i.Status != StatusProcessing {
 		return fmt.Errorf("%w: %s to %s", ErrTransition, i.Status, StatusProcessed)
@@ -149,8 +132,6 @@ func (i *Invoice) Complete(ext Extraction, cls Classification, now time.Time) er
 	return nil
 }
 
-// Fail ends the invoice with a short, non-sensitive reason code. A pending
-// upload fails when the stored bytes are not the declared document type.
 func (i *Invoice) Fail(reason string, now time.Time) error {
 	if i.Status.Terminal() {
 		return fmt.Errorf("%w: %s to %s", ErrTransition, i.Status, StatusFailed)
@@ -159,8 +140,6 @@ func (i *Invoice) Fail(reason string, now time.Time) error {
 	return nil
 }
 
-// Date is the date used for listing and reporting, and where it came from:
-// the document date when extracted, otherwise the upload date.
 func (i Invoice) Date() (date string, source string) {
 	if i.Extraction != nil && i.Extraction.DocumentDate != "" {
 		return i.Extraction.DocumentDate, "document"
@@ -168,7 +147,6 @@ func (i Invoice) Date() (date string, source string) {
 	return i.CreatedAt.UTC().Format(time.DateOnly), "upload"
 }
 
-// Summary is the listing view of an invoice.
 type Summary struct {
 	ID         ID       `json:"id"`
 	Kind       Kind     `json:"kind"`
@@ -180,7 +158,6 @@ type Summary struct {
 	Total      *Money   `json:"total,omitempty"`
 }
 
-// Summarize derives the listing view.
 func (i Invoice) Summarize() Summary {
 	s := Summary{ID: i.ID, Kind: i.Kind, Status: i.Status}
 	s.Date, s.DateSource = i.Date()

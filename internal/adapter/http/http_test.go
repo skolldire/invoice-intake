@@ -74,8 +74,7 @@ func TestRoutesAndProblems(t *testing.T) {
 		{"POST", "/v1/invoices", "acme", valid, 200, ""},
 		{"POST", "/v1/invoices", "acme", strings.Replace(valid, "receipt", "invoice", 1), 409, "idempotency_conflict"},
 		{"POST", "/v1/invoices", "acme", `{"kind":"receipt","extra":1}`, 400, "invalid_request"},
-		// A declared oversized Content-Length is rejected by router/middleware.LimitBody
-		// before routing, as plain text; see TestStreamedBodyLimit for the handler path.
+
 		{"POST", "/v1/invoices", "acme", strings.Repeat("x", 600), 413, ""},
 		{"POST", "/v1/invoices/abcdef0123456789/confirm", "acme", "", 409, "upload_missing"},
 		{"GET", "/v1/invoices/abcdef0123456789", "acme", "", 200, ""},
@@ -106,7 +105,7 @@ func TestRoutesAndProblems(t *testing.T) {
 
 func TestStreamedBodyLimit(t *testing.T) {
 	r := httptest.NewRequest("POST", "http://example.com/v1/invoices", strings.NewReader(`{"kind":"`+strings.Repeat("x", 600)+`"}`))
-	r.ContentLength = -1 // chunked: the limit trips while the handler reads
+	r.ContentLength = -1
 	r.Header.Set("X-Tenant-ID", "acme")
 	r.Header.Set("Idempotency-Key", "k")
 	w := httptest.NewRecorder()

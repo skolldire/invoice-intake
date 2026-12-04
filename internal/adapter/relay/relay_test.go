@@ -77,9 +77,9 @@ func TestSignalsAreRetriedUntilPublished(t *testing.T) {
 func TestReconcileRecoversLostSignalsAndRetires(t *testing.T) {
 	s := memory.New()
 	ctx := context.Background()
-	lost := stage(t, s, reserve(t, s, "bbbbbbbb", now), false) // staged, signal missing
-	reserve(t, s, "cccccccc", now.Add(-2*time.Hour))           // abandoned reservation
-	reserve(t, s, "dddddddd", now)                             // recent reservation
+	lost := stage(t, s, reserve(t, s, "bbbbbbbb", now), false)
+	reserve(t, s, "cccccccc", now.Add(-2*time.Hour))
+	reserve(t, s, "dddddddd", now)
 	failed := reserve(t, s, "eeeeeeee", now)
 	_ = failed.Fail("content_type_mismatch", now)
 	if _, err := s.ApplyOnce(ctx, failed, 1, "test", "x", nil, port.TxRows{}); err != nil {

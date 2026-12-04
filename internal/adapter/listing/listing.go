@@ -1,5 +1,3 @@
-// Package listing walks month-partitioned listing rows for any store. The
-// partition key is TENANT#<t>#MONTH#<yyyy-mm>; rows are ordered newest first.
 package listing
 
 import (
@@ -15,13 +13,10 @@ import (
 	"github.com/skolldire/invoice-intake/internal/domain/invoice"
 )
 
-// Pager reads one page of a tenant's month partition, newest first.
 type Pager interface {
 	Page(ctx context.Context, tenant invoice.TenantID, month invoice.Month, cursor string, size int) (rows []port.ListingRow, next string, err error)
 }
 
-// Walker fills a page across months, filtering category and kind in the
-// application and reading at most MaxReads index pages per request (ADR 0002).
 type Walker struct {
 	Pager    Pager
 	MaxReads int
@@ -33,8 +28,6 @@ type cursor struct {
 	Scope string        `json:"s"`
 }
 
-// List returns up to limit rows. A short page with a cursor means the read
-// budget ran out before the page filled; the client continues with the cursor.
 func (w Walker) List(ctx context.Context, tenant invoice.TenantID, f port.ListFilter, raw string, limit int) (port.ListPage, error) {
 	months := monthsDesc(f.From, f.To)
 	scope := scopeOf(tenant, f)
@@ -90,10 +83,7 @@ const (
 	before
 )
 
-// position trims the first and last month to the requested dates.
-// TODO(go-engine aws/table range conditions): replace with a BETWEEN key
-// condition on GSI1SK once aws/table supports it; this is the only place that
-// trims ranges.
+// TODO(go-engine aws/table range conditions): replace with a BETWEEN key condition on GSI1SK.
 func position(date string, f port.ListFilter) int {
 	switch {
 	case date > f.To:
@@ -114,18 +104,15 @@ func monthsDesc(from, to string) []invoice.Month {
 	return out
 }
 
-// scopeOf binds a cursor to the tenant and every filter.
 func scopeOf(t invoice.TenantID, f port.ListFilter) string {
 	sum := sha256.Sum256([]byte(string(t) + "|" + f.From + "|" + f.To + "|" + string(f.Category) + "|" + string(f.Kind)))
 	return hex.EncodeToString(sum[:12])
 }
 
-// Totals reads a month's totals rows.
 type Totals interface {
 	MonthlyTotals(ctx context.Context, tenant invoice.TenantID, month invoice.Month) ([]invoice.MonthlyDelta, error)
 }
 
-// Query implements port.InvoiceQuery from a walker and a totals reader.
 type Query struct {
 	Walker
 	Totals

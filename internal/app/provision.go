@@ -15,14 +15,8 @@ import (
 	"github.com/skolldire/invoice-intake/internal/adapter/dynamo"
 )
 
-// maxReceiveCount exceeds process.max_attempts, so the worker, not the redrive
-// policy, decides when a running extraction is abandoned.
-const maxReceiveCount = 25
+const deadLetterAfterReceives = 25
 
-// provision idempotently creates the versioned bucket, the queue with its
-// dead-letter queue and the table. It runs only when provision is true (local);
-// other environments get these from deploy/template.yaml. go-engine adapters
-// have no administrative operations, so this uses the SDK clients directly.
 func (a *App) provision(ctx context.Context) error {
 	raw := a.session.Raw()
 	b := s3.NewFromConfig(raw, func(o *s3.Options) { o.UsePathStyle = true })
@@ -42,7 +36,7 @@ func (a *App) provision(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	redrive, _ := json.Marshal(map[string]any{"deadLetterTargetArn": attrs.Attributes["QueueArn"], "maxReceiveCount": maxReceiveCount})
+	redrive, _ := json.Marshal(map[string]any{"deadLetterTargetArn": attrs.Attributes["QueueArn"], "maxReceiveCount": deadLetterAfterReceives})
 	if _, err := q.CreateQueue(ctx, &sqs.CreateQueueInput{QueueName: aws.String(a.Cfg.Queue.Name), Attributes: map[string]string{
 		"RedrivePolicy": string(redrive), "VisibilityTimeout": fmt.Sprint(int(a.Cfg.Worker.Visibility.Seconds()))}}); err != nil {
 		return fmt.Errorf("create queue: %w", err)

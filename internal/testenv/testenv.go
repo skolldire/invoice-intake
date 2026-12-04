@@ -1,5 +1,3 @@
-// Package testenv connects tests to the AWS Emulator. Tests skip when
-// GO_ENGINE_AWS_EMULATOR_ENDPOINT is unset; see README "Run the tests".
 package testenv
 
 import (
@@ -16,7 +14,6 @@ import (
 	"github.com/skolldire/go-engine/aws/core"
 )
 
-// Session returns an emulator session or skips the test.
 func Session(t *testing.T) *core.Session {
 	t.Helper()
 	endpoint := os.Getenv("GO_ENGINE_AWS_EMULATOR_ENDPOINT")
@@ -30,13 +27,11 @@ func Session(t *testing.T) *core.Session {
 	return s
 }
 
-// Name returns a unique resource name.
 func Name(t *testing.T, prefix string) string {
 	r := strings.NewReplacer("/", "-", "_", "-")
 	return strings.ToLower(fmt.Sprintf("%s-%s-%d", prefix, r.Replace(t.Name()), time.Now().UnixNano()%1e9))
 }
 
-// Queue creates a queue and returns its ARN.
 func Queue(t *testing.T, s *core.Session, name string) string {
 	t.Helper()
 	c := sqs.NewFromConfig(s.Raw())

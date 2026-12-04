@@ -6,21 +6,17 @@ import (
 	"time"
 )
 
-// Bounds keep the aggregate state small; full extractions live in object storage.
 const (
 	MaxLineItems = 50
 	MaxTextBytes = 200
 )
 
-// LineItem is one extracted row.
 type LineItem struct {
 	Description string `json:"description,omitempty"`
 	Quantity    string `json:"quantity,omitempty"`
 	Amount      *Money `json:"amount,omitempty"`
 }
 
-// Extraction is the data read from the document. Absent fields stay empty and
-// are listed in Missing; Confidence maps field names to a 0-100 score.
 type Extraction struct {
 	Vendor         string             `json:"vendor,omitempty"`
 	TaxID          string             `json:"tax_id,omitempty"`
@@ -37,7 +33,6 @@ type Extraction struct {
 	ItemsTruncated bool               `json:"items_truncated,omitempty"`
 }
 
-// Bounded returns a copy limited to MaxLineItems and MaxTextBytes per text field.
 func (e Extraction) Bounded() Extraction {
 	e.Vendor, e.TaxID, e.DocumentNumber = truncate(e.Vendor, MaxTextBytes), truncate(e.TaxID, 64), truncate(e.DocumentNumber, 64)
 	if len(e.Items) > MaxLineItems {
@@ -52,7 +47,6 @@ func (e Extraction) Bounded() Extraction {
 	return e
 }
 
-// Category is the expense category assigned by classification.
 type Category string
 
 const (
@@ -64,10 +58,8 @@ const (
 	CategoryOther     Category = "other"
 )
 
-// Categories lists every valid category in a stable order.
 var Categories = []Category{CategoryFood, CategoryTransport, CategoryLodging, CategoryOffice, CategorySoftware, CategoryOther}
 
-// ParseCategory validates a category.
 func ParseCategory(s string) (Category, error) {
 	if slices.Contains(Categories, Category(s)) {
 		return Category(s), nil
@@ -75,7 +67,6 @@ func ParseCategory(s string) (Category, error) {
 	return "", fmt.Errorf("%w: category", ErrInvalid)
 }
 
-// Anomaly is a machine-readable finding about a document.
 type Anomaly string
 
 const (
@@ -91,10 +82,8 @@ const (
 	AnomalyVendorUnclear        Anomaly = "vendor_unclear"
 )
 
-// ModelAnomalies are the only anomalies a classifier may report.
 var ModelAnomalies = []Anomaly{AnomalyPersonalExpense, AnomalyUnusualItem, AnomalyVendorUnclear}
 
-// Classification is the validated output of the expense classifier.
 type Classification struct {
 	Category         Category  `json:"category"`
 	VendorNormalized string    `json:"vendor_normalized,omitempty"`
@@ -105,7 +94,6 @@ type Classification struct {
 	OutputTokens     int       `json:"output_tokens,omitempty"`
 }
 
-// Validate checks the category, the vendor size and the anomaly vocabulary.
 func (c Classification) Validate() error {
 	if _, err := ParseCategory(string(c.Category)); err != nil {
 		return err
@@ -121,10 +109,8 @@ func (c Classification) Validate() error {
 	return nil
 }
 
-// Tolerance accepts rounding differences of one minor unit per line item.
-func tolerance(items int) int64 { return int64(max(1, items)) }
+func oneMinorUnitPerItem(items int) int64 { return int64(max(1, items)) }
 
-// DetectAnomalies applies the arithmetic and date rules to an extraction.
 func DetectAnomalies(e Extraction, now time.Time) []Anomaly {
 	var out []Anomaly
 	if e.Partial {
@@ -139,18 +125,19 @@ func DetectAnomalies(e Extraction, now time.Time) []Anomaly {
 		} else if e.Subtotal != nil && e.Tax != nil && abs(e.Subtotal.Minor+e.Tax.Minor-e.Total.Minor) > 1 {
 			out = append(out, AnomalyTotalMismatch)
 		}
-		// Line items may be printed net or gross, so they must match the subtotal or the total.
-		if sum, n, ok := itemsSum(e.Items, cur); ok && !e.ItemsTruncated {
-			matchesSubtotal := e.Subtotal != nil && abs(sum-e.Subtotal.Minor) <= tolerance(n)
-			if !matchesSubtotal && abs(sum-e.Total.Minor) > tolerance(n) {
-				out = append(out, AnomalyItemsMismatch)
-			}
+		if sum, n, ok := itemsSum(e.Items, cur); ok && !e.ItemsTruncated && !itemsMatchNetOrGross(sum, n, e) {
+			out = append(out, AnomalyItemsMismatch)
 		}
 	}
 	if d, err := time.Parse(time.DateOnly, e.DocumentDate); err == nil && d.After(now.UTC().Add(24*time.Hour)) {
 		out = append(out, AnomalyFutureDate)
 	}
 	return out
+}
+
+func itemsMatchNetOrGross(sum int64, items int, e Extraction) bool {
+	matchesNet := e.Subtotal != nil && abs(sum-e.Subtotal.Minor) <= oneMinorUnitPerItem(items)
+	return matchesNet || abs(sum-e.Total.Minor) <= oneMinorUnitPerItem(items)
 }
 
 func itemsSum(items []LineItem, currency string) (int64, int, bool) {

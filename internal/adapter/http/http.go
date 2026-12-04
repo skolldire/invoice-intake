@@ -1,4 +1,3 @@
-// Package http exposes the invoice API with the go-engine router.
 package http
 
 import (
@@ -18,7 +17,6 @@ import (
 	"github.com/skolldire/invoice-intake/internal/domain/invoice"
 )
 
-// UseCases are the operations the API exposes.
 type UseCases struct {
 	Request *usecase.RequestUpload
 	Confirm *usecase.ConfirmUpload
@@ -27,7 +25,6 @@ type UseCases struct {
 	Report  *usecase.MonthlyReport
 }
 
-// Config bounds requests.
 type Config struct {
 	AllowedHosts   []string      `mapstructure:"allowed_hosts"`
 	RequestTimeout time.Duration `mapstructure:"request_timeout"`
@@ -43,8 +40,6 @@ type api struct {
 	log      *slog.Logger
 }
 
-// NewHandler builds the frozen router with request ID, panic recovery,
-// request timeout and body limit.
 func NewHandler(uc UseCases, cfg Config, now func() time.Time, log *slog.Logger) (http.Handler, error) {
 	problems, err := rerrors.NewResponder(rerrors.Config{IncludeRequestID: true, MaxDetailsBytes: 512},
 		rerrors.Dependencies{Classify: classify, RequestID: func(ctx context.Context) string { id, _ := middleware.RequestIDFrom(ctx); return id }})
@@ -96,8 +91,6 @@ func NewHandler(uc UseCases, cfg Config, now func() time.Time, log *slog.Logger)
 	return mux, mux.Freeze()
 }
 
-// tenant reads X-Tenant-ID. In production the tenant comes from a verified JWT
-// claim at the gateway or in middleware, never from a client header (ADR 0003).
 func (a *api) tenant(h func(http.ResponseWriter, *http.Request, invoice.TenantID) (int, any, error)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t, err := invoice.ParseTenantID(r.Header.Get("X-Tenant-ID"))
@@ -216,7 +209,6 @@ func (a *api) fail(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
-// classify maps errors to public problems without echoing internal messages.
 func classify(err error) rerrors.Problem {
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {

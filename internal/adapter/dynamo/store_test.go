@@ -50,8 +50,6 @@ func setup(t *testing.T) fixture {
 	return fixture{store, records, views}
 }
 
-// seed creates version 1 through the public durable API. Production code waits
-// for durable.Create instead (port.InvoiceReservations).
 func (f fixture) seed(t *testing.T, inv invoice.Invoice) {
 	t.Helper()
 	d, _ := durable.New(f.records)
@@ -61,8 +59,6 @@ func (f fixture) seed(t *testing.T, inv invoice.Invoice) {
 	}
 }
 
-// pending uses a fresh ID per run: DynamoDB client tokens are scoped to the
-// account and region, not the table, for ten minutes.
 func pending(t *testing.T) invoice.Invoice {
 	id := invoice.ID(fmt.Sprintf("%016x", time.Now().UnixNano()))
 	inv, err := invoice.New("acme", id, invoice.KindInvoice, invoice.Upload{Key: "k", MIME: "application/pdf", Size: 1, SHA256: "x"}, now)
@@ -99,8 +95,7 @@ func TestDurableOperationsOnEmulator(t *testing.T) {
 	if err := f.store.Dispatch(ctx, agg, pub); err != nil {
 		t.Fatal(err)
 	}
-	// durable dispatches in sort-key (event ID) order, not staging order; each
-	// invoice emits a single invoice.queued event, so order never matters here.
+
 	var queued *outbox.Event
 	for i := range published {
 		if published[i].ID == inv.EventID {

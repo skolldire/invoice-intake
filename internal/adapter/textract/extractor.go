@@ -1,5 +1,3 @@
-// Package textract implements port.Extractor with asynchronous Textract
-// expense analysis and maps its text fields to domain values.
 package textract
 
 import (
@@ -17,31 +15,26 @@ import (
 	"github.com/skolldire/invoice-intake/internal/domain/invoice"
 )
 
-// API is the subset of textract.Client the extractor uses. FakeAPI implements it locally.
 type API interface {
 	StartExpenseAnalysis(ctx context.Context, src textract.ExpenseSource) (string, error)
 	GetExpenseAnalysis(ctx context.Context, id, cursor string, limit int32) (textract.ExpensePage, error)
 }
 
-// Config controls pagination and how ambiguous dates are read.
 type Config struct {
 	PageSize int32 `mapstructure:"page_size"`
-	// DayFirst reads 03/11/2026 as 3 November; otherwise as March 11.
+
 	DayFirst bool `mapstructure:"day_first"`
-	// DefaultCurrency applies when the document shows no currency; empty leaves amounts unset.
+
 	DefaultCurrency string `mapstructure:"default_currency"`
 }
 
-// Extractor starts jobs and collects every result page.
 type Extractor struct {
 	api API
 	cfg Config
 }
 
-// New wires the extractor.
 func New(api API, cfg Config) *Extractor { return &Extractor{api, cfg} }
 
-// Start schedules analysis of an exact object version with a stable token.
 func (e *Extractor) Start(ctx context.Context, src port.ExtractionSource) (string, error) {
 	id, err := e.api.StartExpenseAnalysis(ctx, textract.ExpenseSource{Key: src.Key, VersionID: src.VersionID, ClientToken: src.Token})
 	if errors.Is(err, textract.ErrInvalidDocument) {
@@ -50,8 +43,6 @@ func (e *Extractor) Start(ctx context.Context, src port.ExtractionSource) (strin
 	return id, err
 }
 
-// Collect reads all pages. IN_PROGRESS is pending; FAILED and expired or
-// unknown jobs are failures; PARTIAL_SUCCESS keeps the data and flags it.
 func (e *Extractor) Collect(ctx context.Context, jobID string) (invoice.Extraction, error) {
 	var docs []textract.Invoice
 	partial, cursor := false, ""
@@ -85,7 +76,6 @@ func (e *Extractor) Collect(ctx context.Context, jobID string) (invoice.Extracti
 	return ext, nil
 }
 
-// merge folds the pages of the first detected document; line items may span pages.
 func merge(docs []textract.Invoice) textract.Invoice {
 	first := docs[0]
 	for _, d := range docs[1:] {
@@ -163,23 +153,12 @@ func toMoney(a *textract.Amount, fallback string) *invoice.Money {
 
 var amountChars = regexp.MustCompile(`[^0-9.,]`)
 
-// ParseAmount reads printed amounts such as "$1,234.56", "1.234,56 €" or "(12)".
-// The last separator is decimal when the other separator appears before it, or
-// when it appears once and is not followed by exactly three digits. So "1,234"
-// reads as one thousand, unless the currency has three minor digits.
 func ParseAmount(text string, digits int) (int64, bool) {
 	neg := strings.Contains(text, "-") || strings.Contains(text, "(")
 	s := amountChars.ReplaceAllString(text, "")
 	whole, frac := s, ""
-	if i := strings.LastIndexAny(s, ".,"); i >= 0 {
-		sep, tail := s[i], s[i+1:]
-		other := byte('.')
-		if sep == '.' {
-			other = ','
-		}
-		if strings.IndexByte(s[:i], other) >= 0 || (strings.Count(s, string(sep)) == 1 && (len(tail) != 3 || digits == 3)) {
-			whole, frac = s[:i], tail
-		}
+	if i, ok := decimalSeparator(s, digits); ok {
+		whole, frac = s[:i], s[i+1:]
 	}
 	whole = strings.NewReplacer(".", "", ",", "").Replace(whole)
 	if len(frac) > digits || whole+frac == "" {
@@ -193,6 +172,21 @@ func ParseAmount(text string, digits int) (int64, bool) {
 		v = -v
 	}
 	return v, true
+}
+
+func decimalSeparator(s string, digits int) (int, bool) {
+	i := strings.LastIndexAny(s, ".,")
+	if i < 0 {
+		return 0, false
+	}
+	sep, other := s[i], byte('.')
+	if sep == '.' {
+		other = ','
+	}
+	bothSeparatorsUsed := strings.IndexByte(s[:i], other) >= 0
+	usedOnce := strings.Count(s, string(sep)) == 1
+	looksLikeThousands := len(s)-i-1 == 3 && digits != 3
+	return i, bothSeparatorsUsed || (usedOnce && !looksLikeThousands)
 }
 
 func parseDate(text string, dayFirst bool) (string, bool) {

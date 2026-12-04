@@ -1,6 +1,3 @@
-// Command invoice-intake is the only entry point. INVOICE_INTAKE_ENV selects the
-// configuration (deploy/config/base.yaml + <env>.yaml + INVOICE_INTAKE_*), and
-// its roles decide what this process runs: api, relay, worker, or worker-lambda.
 package main
 
 import (

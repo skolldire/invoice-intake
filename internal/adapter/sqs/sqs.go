@@ -1,5 +1,3 @@
-// Package sqs connects invoice.queued messages to ProcessInvoice. The same
-// Handle serves polling (queue.ConsumeJSON) and Lambda (lambdaevents.SQS).
 package sqs
 
 import (
@@ -18,19 +16,14 @@ import (
 	"github.com/skolldire/invoice-intake/internal/domain/invoice"
 )
 
-// Processor is the use case behind the handler.
 type Processor interface {
 	Execute(ctx context.Context, in usecase.ProcessInput) error
 }
 
-// Handler adapts deliveries to ProcessInvoice.
 type Handler struct{ uc Processor }
 
-// NewHandler wires the handler.
 func NewHandler(uc Processor) Handler { return Handler{uc} }
 
-// Handle translates the DTO to the neutral input and classifies the result.
-// Deduplication uses the logical event ID inside the payload, never the SQS MessageId.
 func (h Handler) Handle(ctx context.Context, m queue.Message[event.InvoiceQueued]) error {
 	if err := m.Body.Validate(); err != nil {
 		return queue.Permanent(err)
@@ -45,8 +38,6 @@ func (h Handler) Handle(ctx context.Context, m queue.Message[event.InvoiceQueued
 	}))
 }
 
-// Classify marks inputs that can never succeed as permanent. Everything else,
-// such as throttling, timeouts or a running extraction, is retried by redelivery.
 func Classify(err error) error {
 	switch {
 	case err == nil:
@@ -58,8 +49,6 @@ func Classify(err error) error {
 	return err
 }
 
-// Publisher sends outbox events with their logical ID and correlation headers
-// as message attributes.
 func Publisher(q queue.Queue) outbox.Publisher {
 	return outbox.PublisherFunc(func(ctx context.Context, e outbox.Event) error {
 		attrs := maps.Clone(e.Headers)
@@ -72,14 +61,12 @@ func Publisher(q queue.Queue) outbox.Publisher {
 	})
 }
 
-// DeadLetter forwards a permanently failed polling delivery to the DLQ.
 func DeadLetter(dlq queue.Queue, log *slog.Logger) func(context.Context, queue.DeadLetterDelivery) error {
 	return func(ctx context.Context, d queue.DeadLetterDelivery) error {
 		return forward(ctx, dlq, log, d.ID, d.Body, d.Attributes, d.Reason)
 	}
 }
 
-// LambdaDeadLetter forwards a permanently failed Lambda record to the same DLQ.
 func LambdaDeadLetter(dlq queue.Queue, log *slog.Logger) func(context.Context, lambdaevents.Delivery) error {
 	return func(ctx context.Context, d lambdaevents.Delivery) error {
 		return forward(ctx, dlq, log, d.ID, d.Body, d.Headers, d.Reason)
