@@ -1,4 +1,6 @@
-// Command relay publishes staged invoice.queued events to SQS.
+// Command invoice-intake is the only entry point. INVOICE_INTAKE_ENV selects the
+// configuration (deploy/config/base.yaml + <env>.yaml + INVOICE_INTAKE_*), and
+// its roles decide what this process runs: api, relay, worker, or worker-lambda.
 package main
 
 import (
@@ -16,10 +18,10 @@ func main() {
 	defer stop()
 	a, err := app.Load(ctx)
 	if err == nil {
-		err = a.RunRelay(ctx)
+		err = a.Start(ctx)
 	}
 	if err != nil {
-		slog.Error("relay stopped", "error", err)
+		slog.Error("invoice-intake stopped", "error", err)
 		os.Exit(1)
 	}
 }

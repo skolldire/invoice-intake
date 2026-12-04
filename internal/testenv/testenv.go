@@ -1,5 +1,5 @@
 // Package testenv connects tests to the AWS Emulator. Tests skip when
-// GO_ENGINE_AWS_EMULATOR_ENDPOINT is unset; see deploy/local/emulator.sh.
+// GO_ENGINE_AWS_EMULATOR_ENDPOINT is unset; see README "Run the tests".
 package testenv
 
 import (
@@ -21,7 +21,7 @@ func Session(t *testing.T) *core.Session {
 	t.Helper()
 	endpoint := os.Getenv("GO_ENGINE_AWS_EMULATOR_ENDPOINT")
 	if endpoint == "" {
-		t.Skip("requires the AWS Emulator: ./deploy/local/emulator.sh && source .local/env")
+		t.Skip("requires the AWS Emulator: docker compose up, then export the variables in README \"Run the tests\"")
 	}
 	s, err := core.Load(context.Background(), core.Config{Region: "us-east-1", Endpoint: endpoint, Timeout: 30 * time.Second})
 	if err != nil {

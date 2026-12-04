@@ -11,8 +11,10 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"time"
 
+	"github.com/aws/aws-lambda-go/lambda"
 	"github.com/skolldire/go-engine/aws/bedrock"
 	"github.com/skolldire/go-engine/aws/core"
 	"github.com/skolldire/go-engine/aws/durable"
@@ -91,7 +93,7 @@ func New(ctx context.Context, cfg config.Config) (*App, error) {
 	switch cfg.Persistence {
 	case config.Memory:
 		a.store = memory.New()
-		log.Warn("persistence is in memory: run api, relay and worker in one process (cmd/local)")
+		log.Warn("persistence is in memory: state lives in this process only")
 	case config.DynamoDB:
 		records, err := table.New[durable.Record](session, cfg.Table, table.Dependencies{})
 		if err != nil {
@@ -105,6 +107,11 @@ func New(ctx context.Context, cfg config.Config) (*App, error) {
 			return nil, err
 		}
 		log.Warn("dynamodb persistence cannot reserve invoices until go-engine publishes durable.Create and extra transaction rows")
+	}
+	if cfg.Provision {
+		if err := a.provision(ctx); err != nil {
+			return nil, err
+		}
 	}
 	return a, nil
 }
@@ -257,13 +264,33 @@ func Run(ctx context.Context, tasks ...func(context.Context) error) error {
 	return errors.Join(all...)
 }
 
-// Load reads the configuration and builds the application.
+// Load reads the configuration from the environment and builds the application.
 func Load(ctx context.Context) (*App, error) {
-	cfg, err := config.Load(ctx, config.Path())
+	cfg, err := config.Load(ctx, os.LookupEnv)
 	if err != nil {
 		return nil, err
 	}
 	return New(ctx, cfg)
+}
+
+// Start runs the configured roles until ctx ends. worker-lambda hands the
+// process to the Lambda runtime; the other roles run side by side.
+func (a *App) Start(ctx context.Context) error {
+	a.Log.InfoContext(ctx, "starting", "environment", a.Cfg.Environment, "roles", a.Cfg.Roles, "persistence", a.Cfg.Persistence)
+	if slices.Contains(a.Cfg.Roles, config.RoleWorkerLambda) {
+		h, err := a.Handler()
+		if err != nil {
+			return err
+		}
+		lambda.Start(lambdaevents.SQS(h.Handle, a.LambdaOptions()))
+		return nil
+	}
+	roles := map[string]func(context.Context) error{config.RoleAPI: a.Serve, config.RoleRelay: a.RunRelay, config.RoleWorker: a.Work}
+	var tasks []func(context.Context) error
+	for _, r := range a.Cfg.Roles {
+		tasks = append(tasks, roles[r])
+	}
+	return Run(ctx, tasks...)
 }
 
 // Serve runs the API and the operations listeners.

@@ -1,0 +1,16 @@
+# Production example. Each deployment runs one role from the same image:
+#   INVOICE_INTAKE_ROLES=api | relay | worker | worker-lambda
+# Bucket, queue and table names come from the stack outputs through
+# INVOICE_INTAKE_STORAGE_BUCKET, INVOICE_INTAKE_QUEUE_NAME, INVOICE_INTAKE_TABLE_NAME, ...
+persistence: dynamodb
+
+http:
+  allowed_hosts: ["invoices.example.com"]
+
+classifier:
+  provider: bedrock
+  bedrock:
+    model_id: ""               # set INVOICE_INTAKE_CLASSIFIER_BEDROCK_MODEL_ID
+
+logging:
+  level: info

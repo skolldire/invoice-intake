@@ -4,7 +4,7 @@
 // every method applies all of its writes under one lock or none of them.
 //
 // shortcut: state lives in process memory, so api, relay and worker must run in
-// one process (cmd/local); switch to the DynamoDB adapter when go-engine ships
+// one process (INVOICE_INTAKE_ENV=local runs them together); switch to the DynamoDB adapter when go-engine ships
 // durable.Create and extra rows for Stage/ApplyOnce.
 package memory
 

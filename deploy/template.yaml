@@ -120,7 +120,14 @@ Resources:
       Code: { S3Bucket: !Ref WorkerCodeBucket, S3Key: !Ref WorkerCodeKey }
       Environment:
         Variables:
-          INVOICE_INTAKE_CONFIG: config.yaml
+          # The zip holds the binary as "bootstrap" and deploy/config next to it.
+          INVOICE_INTAKE_ENV: prod
+          INVOICE_INTAKE_ROLES: worker-lambda
+          INVOICE_INTAKE_CONFIG_DIR: deploy/config
+          INVOICE_INTAKE_STORAGE_BUCKET: !Ref Documents
+          INVOICE_INTAKE_QUEUE_NAME: !GetAtt WorkQueue.QueueName
+          INVOICE_INTAKE_DEAD_LETTER_QUEUE_NAME: !GetAtt DeadLetterQueue.QueueName
+          INVOICE_INTAKE_TABLE_NAME: !Ref Table
 
   WorkerTrigger:
     Type: AWS::Lambda::EventSourceMapping

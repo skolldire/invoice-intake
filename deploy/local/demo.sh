@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Uploads a document through the local API and waits for its classification.
-# Usage: ./deploy/local/demo.sh [file] [kind] [tenant]
+# Uploads a document through the local API (docker compose up) and waits for
+# its classification. Usage: ./deploy/local/demo.sh [file] [kind] [tenant]
 set -euo pipefail
 file=${1:-test/fixtures/documents/invoice.pdf}
 kind=${2:-invoice}
 tenant=${3:-acme}
 api=${API:-http://127.0.0.1:8080}
-source .local/env
+# The presigned URL points at the emulator; trust its generated CA.
+mkdir -p .local
+docker compose cp aws-emulator:/home/emulator/.aws/emulator/9297/ca.pem .local/ca.pem >/dev/null 2>&1
+AWS_CA_BUNDLE=.local/ca.pem
 
 case "$file" in *.png) mime=image/png ;; *.jpg|*.jpeg) mime=image/jpeg ;; *) mime=application/pdf ;; esac
 size=$(wc -c < "$file" | tr -d ' ')

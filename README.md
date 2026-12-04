@@ -31,15 +31,25 @@ All routes need `X-Tenant-ID` (see [ADR 0003](docs/adr/0003-tenant-identity.md) 
 
 Operations listen separately: `GET /live` and `GET /ready`. Readiness checks bucket versioning and the store.
 
+## One binary, configured by environment
+
+There is a single entry point, `cmd/invoice-intake`, built into a single image. Configuration uses go-engine `config/viper` and `config/env`:
+
+1. `deploy/config/base.yaml`, shared by every environment;
+2. `deploy/config/<env>.yaml`, where `<env>` is `INVOICE_INTAKE_ENV` (`local`, `prod`, …; required);
+3. `INVOICE_INTAKE_*` variables for every scalar setting, generated from the config struct: `aws.endpoint` → `INVOICE_INTAKE_AWS_ENDPOINT`, `queue.name` → `INVOICE_INTAKE_QUEUE_NAME`. go-engine cannot merge a YAML list with env text, so lists use a YAML reference instead, as `roles` does: `roles: "${INVOICE_INTAKE_ROLES:-api}"`.
+
+`roles` decides what the process runs: any of `api`, `relay`, `worker`, or `worker-lambda` alone, which hands the process to the Lambda runtime. `local` runs `api,relay,worker` together, because its in-memory persistence is per process; the loader rejects memory persistence without all three. In AWS, each deployment runs the same image with one role, for example `INVOICE_INTAKE_ENV=prod INVOICE_INTAKE_ROLES=relay`.
+
 ## Run locally
 
-Requirements: Go 1.27, Docker, `jq`, `openssl`, and the AWS Emulator image (`go-engine-aws-emulator:latest`, or set `AWS_EMULATOR_IMAGE`).
+Requirements: Docker with Compose, `jq` and `openssl` for the demo, and the AWS Emulator image (`go-engine-aws-emulator:latest`, or set `AWS_EMULATOR_IMAGE`).
 
 ```sh
-./deploy/local/emulator.sh            # start the emulator; create the versioned bucket, queues and table
-source .local/env                     # AWS_CA_BUNDLE, test credentials, GO_ENGINE_AWS_EMULATOR_ENDPOINT
-GOWORK=off go run ./cmd/local         # api :8080, operations :8081, relay and polling worker in one process
+docker compose up --build
 ```
+
+Compose starts the emulator, waits for it to be healthy, and starts the app with `INVOICE_INTAKE_ENV=local`. In local, `provision: true` makes the app create its versioned bucket, queues with redrive and table before serving. The app shares the emulator's network namespace, so `https://127.0.0.1:9297` matches the emulator certificate and presigned URLs work from your machine. API on `:8080`, `/live` and `/ready` on `:8081`.
 
 In another terminal:
 
@@ -52,9 +62,18 @@ curl -s 'localhost:8080/v1/reports/monthly?month=2026-11' -H 'X-Tenant-ID: acme'
 
 The fake extractor picks the receipt fixture when the uploaded bytes contain "receipt", otherwise the invoice fixture. It reports `IN_PROGRESS` once per job (`extractor.pending_polls`), so the SQS redelivery path runs on every document.
 
-To use Ollama instead of the local rules model, set `classifier.provider: openai` in `deploy/local/config.yaml`, with `classifier.openai.endpoint` and `classifier.openai.model` pointing at your Ollama server.
+To use Ollama instead of the local rules model, set `INVOICE_INTAKE_CLASSIFIER_PROVIDER=openai`, plus `INVOICE_INTAKE_CLASSIFIER_OPENAI_ENDPOINT` and `INVOICE_INTAKE_CLASSIFIER_OPENAI_MODEL`, in the `app` service.
 
-`cmd/api`, `cmd/relay`, `cmd/worker` and `cmd/worker-lambda` are the separate production composition roots. With `persistence: memory` they do not share state, so locally use `cmd/local`.
+### Run the tests
+
+```sh
+GOWORK=off go test ./...                     # unit tests; emulator tests skip
+docker compose up -d aws-emulator            # emulator tests:
+mkdir -p .local && docker compose cp aws-emulator:/home/emulator/.aws/emulator/9297/ca.pem .local/ca.pem
+export AWS_CA_BUNDLE=$PWD/.local/ca.pem AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_REGION=us-east-1 \
+       GO_ENGINE_AWS_EMULATOR_ENDPOINT=https://127.0.0.1:9297
+GOWORK=off go test -race ./...
+```
 
 ## What is tested, and how
 
@@ -66,7 +85,7 @@ To use Ollama instead of the local rules model, set `classifier.provider: openai
 | Textract mapping, pagination, amounts and dates | fake async API with invoice and receipt fixtures | same |
 | LLM: prompt v1, schema, one retry on invalid output, throttling, prompt injection | `llmtest` and the rules provider | same |
 | Relay: retries, lost signals, retirement | in-memory store | same |
-| S3: presigned PUT with SHA-256, confirm, VersionID, ranged read of a version, versioning check | **AWS Emulator** | `source .local/env && GOWORK=off go test ./...` |
+| S3: presigned PUT with SHA-256, confirm, VersionID, ranged read of a version, versioning check | **AWS Emulator** | see "Run the tests" |
 | DynamoDB: durable `Stage`/`ApplyOnce`/`DispatchPage`, version conflicts, inbox replay and conflict, GSI paging, tenant-bound cursors | **AWS Emulator** | same |
 | Same message through polling (SQS on the emulator) and Lambda (`lambdatest`): same domain result, inbox deduplication and error classes | **AWS Emulator** + `lambdatest` | same |
 | End-to-end local flow (`demo.sh`) | **AWS Emulator** + fakes | see above |
@@ -85,17 +104,19 @@ These are deliberately not worked around. Search the code for `TODO(go-engine`.
 | Range key conditions in `aws/table` | `listing.position` | month partitions trimmed in the application |
 | `router/middleware.LimitBody` answers an oversized `Content-Length` with a plain-text 413 | HTTP | streamed bodies get problem+json; declared lengths get the middleware's plain 413 |
 
-When the new versions ship: update `go.mod`, replace the TODOs with the published APIs, switch `persistence` to `dynamodb`, remove the manual range trimming, and use `tabletest`/`storagetest` where they cover the cases.
+When the new versions ship: update `go.mod`, replace the TODOs with the published APIs, set `persistence: dynamodb` in `local.yaml`, remove the manual range trimming, and use `tabletest`/`storagetest` where they cover the cases.
 
 ## Layout
 
 ```
-cmd/{api,relay,worker,worker-lambda,local}   composition roots
+cmd/invoice-intake                            the only entry point; roles come from configuration
 internal/domain/invoice                       aggregate, Kind, states, Money, categories, anomalies (stdlib only)
 internal/application/{port,usecase}           ports and the six use cases
 internal/adapter/{http,sqs,event,dynamo,memory,listing,relay,s3,textract,llm}
-internal/{app,config,testenv}                 assembly, YAML, emulator test helpers
-deploy/local                                  emulator bootstrap, local config, demo
+internal/{app,config,testenv}                 assembly and local provisioning, configuration, emulator test helpers
+deploy/config/{base,local,prod}.yaml          configuration per environment
+deploy/local/demo.sh                          end-to-end demo against docker compose
+Dockerfile, docker-compose.yml                one image; local stack with the AWS Emulator
 deploy/template.yaml                          reference CloudFormation (not deployed)
 docs/adr, docs/data-model.md
 ```

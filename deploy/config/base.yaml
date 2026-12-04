@@ -1,10 +1,13 @@
-# Local configuration: AWS Emulator for S3 and SQS, in-memory persistence,
-# fake asynchronous Textract and the local rules classifier.
-persistence: memory            # memory | dynamodb (dynamodb awaits go-engine, see README)
+# Settings shared by every environment. <env>.yaml (selected by INVOICE_INTAKE_ENV)
+# is merged on top, then INVOICE_INTAKE_* variables for every scalar setting,
+# e.g. INVOICE_INTAKE_QUEUE_NAME=other-queue. Lists use ${VAR:-default}
+# references, as roles does: INVOICE_INTAKE_ROLES=relay.
+roles: "${INVOICE_INTAKE_ROLES:-api}"
+provision: false
+persistence: dynamodb
 
 aws:
   region: us-east-1
-  endpoint: https://127.0.0.1:9297
   timeout: 10s
 
 table:
@@ -33,15 +36,15 @@ process:
   classify_reserve: 2s         # time a classifier call needs after the wait
 
 extractor:
-  backend: fake                # fake | textract
-  pending_polls: 1             # the fake reports IN_PROGRESS this many times per job
+  backend: textract            # fake | textract
+  pending_polls: 1
   textract:
     page_size: 20
     day_first: true
     default_currency: ""
 
 classifier:
-  provider: fake               # fake | openai (Ollama) | bedrock
+  provider: bedrock            # fake | openai (Ollama or any OpenAI-compatible API) | bedrock
   llm:
     timeout: 20s
     max_tokens: 256
@@ -52,7 +55,7 @@ classifier:
     timeout: 30s
     json_mode: true
   bedrock:
-    model_id: ""
+    model_id: ""               # set per environment
     max_tokens: 256
 
 worker:
@@ -77,7 +80,7 @@ http:
   default_days: 31
 
 server:
-  listen: 127.0.0.1:8080
+  listen: 0.0.0.0:8080
   read_header_timeout: 5s
   write_timeout: 30s
   idle_timeout: 120s
@@ -85,7 +88,7 @@ server:
   max_header_bytes: 1048576
 
 operations:
-  listen: 127.0.0.1:8081
+  listen: 0.0.0.0:8081
   read_header_timeout: 5s
   write_timeout: 10s
   idle_timeout: 60s

@@ -1,0 +1,5 @@
+.git
+.idea
+.local
+Dockerfile
+docker-compose.yml
