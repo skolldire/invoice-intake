@@ -133,6 +133,12 @@ The local Textract fixture reads the confirmed S3 version. It selects the receip
 
 ## Verification
 
+GitHub Actions runs three workflows on pull requests and pushes to `main` or `master`. Each workflow can also run manually.
+
+- [Go CI](.github/workflows/ci.yml) builds and tests each module with `GOWORK=off` and the race detector, publishes per-module coverage, checks the Linux ARM64 Lambda builds and runs `govulncheck`.
+- [Lint](.github/workflows/lint.yml) checks Go formatting, runs `golangci-lint` per module and validates Compose, CloudFormation and shell syntax.
+- [AWS Emulator integration](.github/workflows/integration.yml) builds AWS Emulator 1.0.961 from the official package, runs the integration suite and processes the two sample documents through Compose. It uses local emulator credentials.
+
 ### Reproduce the local end-to-end test
 
 Run these commands from the repository root with Docker Compose, the AWS Emulator image, `curl`, `jq`, and `openssl` available:

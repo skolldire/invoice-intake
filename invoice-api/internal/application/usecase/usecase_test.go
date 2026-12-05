@@ -19,8 +19,6 @@ var now = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 
 var pdf = []byte("%PDF-1.7 invoice")
 
-func usd(m int64) *document.Money { return &document.Money{Minor: m, Currency: "USD"} }
-
 type harness struct {
 	t       *testing.T
 	store   *memory.Store

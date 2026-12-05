@@ -54,7 +54,6 @@ func TestVerifiedUploadAndOutboxOnEmulator(t *testing.T) {
 
 	const tenant = "acme"
 	const path = "/v1/expense-documents"
-	const legacy = "/v1/invoices"
 	const traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
 	pdf, err := os.ReadFile("testdata/invoice.pdf")
 	if err != nil {
