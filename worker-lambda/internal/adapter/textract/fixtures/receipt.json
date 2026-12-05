@@ -1,0 +1,19 @@
+[
+  {
+    "index": 0,
+    "supplier": "CAFE LUNA S.A.",
+    "date": "14/11/2026",
+    "currency": "EUR",
+    "tax": {"text": "2,10", "currency": "EUR"},
+    "total": {"text": "23,10 €", "currency": "EUR"},
+    "items": [
+      {"description": "Menu del dia", "quantity": "1", "price": {"text": "16,50", "currency": "EUR"}},
+      {"description": "Cafe con leche", "quantity": "2", "price": {"text": "6,60", "currency": "EUR"}}
+    ],
+    "fields": [
+      {"type": "VENDOR_NAME", "text": "CAFE LUNA S.A.", "confidence": 93.0},
+      {"type": "INVOICE_RECEIPT_DATE", "text": "14/11/2026", "confidence": 88.7},
+      {"type": "TOTAL", "text": "23,10 €", "confidence": 95.2}
+    ]
+  }
+]

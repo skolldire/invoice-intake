@@ -1,0 +1,62 @@
+aws:
+  region: us-east-1
+  timeout: 10s
+
+table:
+  name: invoice-intake
+
+storage:
+  bucket: invoice-intake-documents
+  max_object_bytes: 16777216
+
+queue:
+  name: invoice-intake-queued
+  max_message_bytes: 262144
+
+dead_letter_queue:
+  name: invoice-intake-queued-dlq
+  max_message_bytes: 262144
+
+process:
+  max_attempts: 20             # deliveries before a running extraction is abandoned
+  max_extraction: 30m
+  max_throttle_wait: 5s        # Retry-After honored in-process only up to this
+  classify_reserve: 2s         # time a classifier call needs after the wait
+
+extractor:
+  backend: textract            # fake | textract
+  pending_polls: 1
+  textract:
+    page_size: 20
+    day_first: true
+    default_currency: ""
+
+classifier:
+  provider: bedrock            # fake | openai (Ollama or any OpenAI-compatible API) | bedrock
+  llm:
+    timeout: 20s
+    max_tokens: 256
+    omit_temperature: false
+  openai:
+    endpoint: http://127.0.0.1:11434/v1/chat/completions
+    model: llama3.1:8b
+    timeout: 30s
+    json_mode: true
+  bedrock:
+    model_id: ""               # set per environment
+    max_tokens: 256
+
+worker:
+  workers: 2
+  poll: 5s                     # long-poll wait, below aws.timeout
+  visibility: 60s
+  message_timeout: 45s
+  retry_base: 2s
+  retry_max: 60s
+  lambda_deadline_margin: 2s
+
+logging:
+  level: info
+  format: json
+  redact_keys: [tax_id, prompt, document, authorization, x-amz-security-token, sha256]
+  max_value_bytes: 512

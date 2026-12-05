@@ -1,0 +1,81 @@
+name: Go CI
+
+on:
+  pull_request:
+    branches: [main, master]
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build and test ${{ matrix.module }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [invoice-api, relay-lambda, worker-lambda]
+    defaults:
+      run:
+        working-directory: ${{ matrix.module }}
+    env:
+      GOWORK: "off"
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ matrix.module }}/go.mod
+          cache-dependency-path: ${{ matrix.module }}/go.sum
+      - name: Verify dependencies and build
+        run: |
+          go mod verify
+          go build -mod=readonly ./...
+      - name: Run tests with race detection and coverage
+        run: |
+          go test -mod=readonly -race -count=1 -covermode=atomic -coverprofile=coverage.out ./...
+          go tool cover -func=coverage.out
+      - name: Build the Lambda bootstrap for Linux ARM64
+        if: matrix.module != 'invoice-api'
+        env:
+          GOOS: linux
+          GOARCH: arm64
+          CGO_ENABLED: "0"
+        run: go build -mod=readonly -o "$RUNNER_TEMP/bootstrap" .
+      - name: Upload coverage
+        uses: actions/upload-artifact@v6
+        with:
+          name: coverage-${{ matrix.module }}
+          path: ${{ matrix.module }}/coverage.out
+          if-no-files-found: error
+          retention-days: 7
+
+  vulncheck:
+    name: Vulnerability scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GOWORK: "off"
+      GOTOOLCHAIN: local
+      GOVULNCHECK_VERSION: v1.10.0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: invoice-api/go.mod
+          cache-dependency-path: '**/go.sum'
+      - name: Scan each independent module
+        run: |
+          go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
+          for module in invoice-api relay-lambda worker-lambda; do
+            echo "Scanning $module"
+            (cd "$module" && "$(go env GOPATH)/bin/govulncheck" ./...)
+          done

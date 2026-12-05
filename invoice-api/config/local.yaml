@@ -1,0 +1,7 @@
+provision: true                # create the versioned bucket, queues and table on start
+
+aws:
+  endpoint: "${GO_ENGINE_AWS_EMULATOR_ENDPOINT:-https://127.0.0.1:9297}"
+
+logging:
+  level: debug

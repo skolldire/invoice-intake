@@ -1,0 +1,46 @@
+name: AWS Emulator integration
+
+on:
+  pull_request:
+    branches: [main, master]
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: Integration and end-to-end flow
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      AWS_EMULATOR_VERSION: '1.0.961'
+      AWS_EMULATOR_IMAGE: invoice-intake-aws-emulator:1.0.961
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: invoice-api/go.mod
+          cache-dependency-path: '**/go.sum'
+      - name: Build the pinned AWS Emulator image
+        run: |
+          docker build --build-arg "AWS_EMULATOR_VERSION=$AWS_EMULATOR_VERSION" \
+            -t "$AWS_EMULATOR_IMAGE" -f .github/aws-emulator.Dockerfile .github
+          docker run --rm "$AWS_EMULATOR_IMAGE" --version
+      - name: Start local services
+        run: docker compose up --build -d --wait --wait-timeout 120
+      - name: Run integration tests against AWS Emulator
+        run: ./deploy/local/verify.sh
+      - name: Process an invoice and a receipt
+        run: ./deploy/local/verify-flow.sh
+      - name: Show service logs on failure
+        if: failure()
+        run: docker compose logs --no-color --tail=150
+      - name: Remove temporary services and volumes
+        if: always()
+        run: docker compose down -v

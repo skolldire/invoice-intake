@@ -1,0 +1,7 @@
+classifier:
+  provider: bedrock
+  bedrock:
+    model_id: ""               # set INVOICE_INTAKE_CLASSIFIER_BEDROCK_MODEL_ID
+
+logging:
+  level: info

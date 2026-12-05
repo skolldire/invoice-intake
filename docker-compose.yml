@@ -1,0 +1,70 @@
+# Local environment: the AWS Emulator plus the app with INVOICE_INTAKE_ENV=local.
+#   docker compose up --build --remove-orphans
+# API http://127.0.0.1:8080, operations http://127.0.0.1:8081, emulator https://127.0.0.1:9297
+x-app: &application
+  # Presigned URLs use the emulator's endpoint from both the containers and the host.
+  network_mode: service:aws-emulator
+  user: "1000"
+  volumes:
+    - emulator-home:/emulator:ro
+
+x-app-environment: &application-environment
+  INVOICE_INTAKE_ENV: local
+  AWS_CA_BUNDLE: /emulator/.aws/emulator/9297/ca.pem
+  AWS_SHARED_CREDENTIALS_FILE: /emulator/.aws/emulator/9297/emulator_credentials
+  AWS_REGION: us-east-1
+
+services:
+  aws-emulator:
+    image: ${AWS_EMULATOR_IMAGE:-go-engine-aws-emulator:latest}
+    command: ["--bind", "0.0.0.0", "--port", "9297", "--telemetry", "off", "--auth", "on"]
+    # The app shares this network namespace (see below), so its ports are published here.
+    ports:
+      - "127.0.0.1:9297:9297"
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8081:8081"
+    volumes:
+      - emulator-home:/home/emulator   # holds the generated CA the app trusts
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--cacert", "/home/emulator/.aws/emulator/9297/ca.pem", "https://127.0.0.1:9297/__admin/health"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  api:
+    <<: *application
+    build: ./invoice-api
+    image: invoice-api:local
+    depends_on:
+      aws-emulator:
+        condition: service_healthy
+    environment:
+      <<: *application-environment
+    healthcheck:
+      test: ["CMD", "/app/invoice-intake", "healthcheck"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  relay:
+    <<: *application
+    build: ./relay-lambda
+    image: relay-lambda:local
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      <<: *application-environment
+
+  worker-lambda:
+    <<: *application
+    build: ./worker-lambda
+    image: worker-lambda:local
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      <<: *application-environment
+
+volumes:
+  emulator-home:
