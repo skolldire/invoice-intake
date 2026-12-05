@@ -4,19 +4,19 @@ Status: accepted
 
 ## Context
 
-`GET /v1/invoices?from=&to=&category=&kind=&cursor=` reads listing rows through one global secondary index:
+`GET /v1/expense-documents?from=&to=&category=&kind=&cursor=` reads listing rows through one global secondary index:
 
 - `GSI1PK = TENANT#<tenantID>#MONTH#<yyyy-mm>`
 - `GSI1SK = <yyyy-mm-dd>#<invoiceID>`, read newest first
 
-`aws/table.QueryPage` v0.2.0 supports only a sort-key prefix. It has no range condition and no filter expression.
+`aws/table.QueryPageWithSort` v0.3.0 supports DynamoDB sort-key conditions. Category and kind are projected attributes.
 
 ## Decision
 
-- A `from`/`to` range walks the month partitions it covers, newest first. The first and last months are trimmed in the application, in one function (`listing.position`), which is marked for replacement by a range key condition once `aws/table` supports one.
+- A `from`/`to` range walks the month partitions it covers, newest first. Every query applies the inclusive date bounds as a `BETWEEN` condition on `GSI1SK`.
 - `category` and `kind` are filtered in the application.
-- The server fills the page. It keeps reading index pages, each sized to the items still missing, until it has `limit` items, the range is exhausted, or it has spent its read budget (`listing.max_index_pages`, default 3). Only then does it return a cursor. A page shorter than `limit` with a cursor means the budget ran out; the client continues with the cursor.
-- The cursor holds the month, the go-engine cursor and a hash of tenant and filters. The query key already contains the tenant, and go-engine binds its cursor to that key. The hash also rejects reuse with different filters.
+- The server fills the page. It keeps reading index pages, using a stable DynamoDB page size, until it has `limit` items, the range is exhausted, or it has spent its read budget (`listing.max_index_pages`, default 3). Only then does it return a cursor. A page shorter than `limit` with a cursor means the budget ran out; the client continues with the cursor.
+- The cursor holds the month, the go-engine cursor a position within a partially read page, the DynamoDB page size, and a hash of the tenant and filters. The query key already contains the tenant, and go-engine binds its cursor to that key. The hash also rejects reuse with different filters.
 
 ## Evolution: a GSI per category
 

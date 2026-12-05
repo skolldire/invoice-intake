@@ -1,124 +1,186 @@
 # invoice-intake
 
-A reference Go service that receives invoices and receipts, verifies their upload, extracts their data with Amazon Textract, classifies the expense with an LLM, and lets you query the results. It is built with hexagonal architecture on published [go-engine](https://github.com/skolldire/go-engine) modules.
+A Go service for invoices and receipts. It verifies uploads to versioned S3, extracts expense data with asynchronous Textract, classifies expenses, and serves document and monthly reports. The domain models both kinds as an `ExpenseDocument`.
 
-An `Invoice` is any expense document received; its `kind` is `invoice` or `receipt`.
+## Data flow
 
+```mermaid
+sequenceDiagram
+    actor Client
+    participant API
+    participant S3 as Versioned S3
+    participant DB as DynamoDB
+    participant Scheduler as EventBridge
+    participant Relay as Relay Lambda
+    participant SQS
+    participant Worker
+    participant Textract
+    participant Model as Classifier
+
+    Client->>API: POST /v1/expense-documents
+    API->>DB: Reserve pending_upload at version 1
+    Note over API,DB: One transaction saves state, idempotency key and relay locator
+    API-->>Client: Document ID, presigned PUT URL and required headers
+    Client->>S3: PUT document bytes directly
+    Client->>API: POST /v1/expense-documents/{id}/confirm
+    API->>S3: Verify size, SHA-256, MIME and file signature
+    S3-->>API: Confirmed object version
+    API->>DB: Commit queued, pinned version, outbox, listing and signal
+    API-->>Client: Queued document and logical event ID
+    Scheduler->>Relay: Invoke on schedule
+    Relay->>DB: Read dispatch signals and reconcile pending outbox
+    Relay->>SQS: Publish document.queued and trace headers
+    Relay->>DB: Acknowledge outbox after publish
+    SQS->>Worker: Invoke the worker with an SQS event
+    Worker->>Textract: Start analysis for the pinned S3 version
+    Worker->>DB: Save JobID and processing state
+    Worker->>Textract: Fetch analysis result pages
+    Worker->>Model: Classify the extracted expense
+    Worker->>DB: Commit terminal state, inbox, listing and totals
+    Client->>API: GET document, listing or monthly report
+    API->>DB: Read state or projections
+    API-->>Client: Return current result
 ```
-client ──POST /v1/invoices──────────► api ── reserve (pending_upload) + presigned PUT
-client ──PUT bytes (size, SHA-256)──► S3 (versioned)
-client ──POST /v1/invoices/{id}/confirm► api ── verify size, checksum, file signature, VersionID
-                                            └─ one transaction: queued + invoice.queued outbox + listing row + relay signal
-relay  ── DispatchPage ─────────────► SQS invoice.queued
-worker (polling or Lambda) ─────────► Textract async (start → poll pages) ─► LLM classify
-                                            └─ ApplyOnce: processed|failed + listing row + monthly totals
-client ──GET /v1/invoices[/{id}], /v1/reports/monthly
-```
 
-## API
+SQS carries event metadata and the confirmed object version. S3 holds the file bytes. The relay can resend an event after a failed acknowledgement, so the terminal transaction deduplicates by logical event ID. A pending Textract job is retried through the queue, and terminal failures are recorded on the document.
 
-All routes need `X-Tenant-ID` (see [ADR 0003](docs/adr/0003-tenant-identity.md) for production identity). Errors are `application/problem+json` with a stable `code`.
+## HTTP API
 
-| Route | Purpose |
+Send `X-Tenant-ID` on every request. In production a trusted gateway must derive this header from authenticated identity and overwrite any client-supplied value. See [ADR 0003](docs/adr/0003-tenant-identity.md).
+
+| Route | Contract |
 | --- | --- |
-| `POST /v1/invoices` | Header `Idempotency-Key`; body `{"kind","size","sha256","mime"}`. `sha256` is the base64 of the raw digest; `mime` is one of `application/pdf`, `image/png`, `image/jpeg`. Returns `201` with the invoice in `pending_upload` and `upload: {url, method, headers, expires_at}`. Upload the bytes with exactly those headers. |
-| `POST /v1/invoices/{id}/confirm` | Verifies the stored object and queues it. `409 upload_missing`, `422 upload_mismatch` (upload again), `422 content_type_mismatch` (the invoice is marked `failed` and not queued), `503 storage_misconfigured` without bucket versioning. Repeating it returns the same version and event ID. |
-| `GET /v1/invoices/{id}` | Authoritative state, read consistently. |
-| `GET /v1/invoices?from=&to=&category=&kind=&cursor=&limit=` | Newest document date first; default range is the last 31 days. A short page with `next_cursor` means the read budget ran out; keep paging ([ADR 0002](docs/adr/0002-listing-filters-in-app.md)). |
-| `GET /v1/reports/monthly?month=YYYY-MM` | Totals of processed documents, per currency (never converted) and category, in minor units, plus `without_total` and `failed` counts. |
+| `POST /v1/expense-documents` | Send `Idempotency-Key` and JSON with `kind` (`invoice` or `receipt`), byte `size`, base64 SHA-256 digest `sha256` and `mime` (`application/pdf`, `image/png` or `image/jpeg`). The `201` response contains `document` and `upload` with `url`, `method`, `headers` and `expires_at`. Send all returned headers, including `Content-Type`, in the PUT. |
+| `POST /v1/expense-documents/{id}/confirm` | Queues the verified version. Repeating confirmation returns the saved version and event ID. A missing object returns `409 upload_missing`. A size or checksum mismatch returns `422 upload_mismatch`. A file signature or media type mismatch returns `422 content_type_mismatch` and marks the document failed. |
+| `GET /v1/expense-documents/{id}` | Returns the authoritative state via a consistent read. |
+| `GET /v1/expense-documents?from=&to=&category=&kind=&cursor=&limit=` | Lists within an inclusive date range, newest first. The default range is the last 31 days. Follow `next_cursor` even if the page is short. Use the same tenant and filters throughout a listing. |
+| `GET /v1/reports/monthly?month=YYYY-MM` | Reports totals by currency and category in integer minor units, plus `without_total` and `failed` counts. |
 
-**Renewing an expired upload URL.** Repeat `POST /v1/invoices` with the same `Idempotency-Key` and the same body. It returns `200` with the same invoice ID and a freshly signed URL while the invoice is still `pending_upload`. The same key with a different body returns `409 idempotency_conflict`.
+To renew an expired upload URL, repeat the reservation POST with the same tenant, `Idempotency-Key` and body. A `200` response carries the same ID and a fresh URL while the document is pending. A changed body with the same key returns `409 idempotency_conflict`.
 
-Operations listen separately: `GET /live` and `GET /ready`. Readiness checks bucket versioning and the store.
+The legacy `/v1/invoices` routes, `invoice` response field and `invoice.queued` event with `invoice_id` remain available. The reservation determines the event contract for that document, even if confirmation uses the other route. Both event shapes use the same worker. Each reservation emits one logical event.
 
-## One binary, configured by environment
+Listings use the extracted document date when available, otherwise the UTC reservation date. The DynamoDB GSI can lag the authoritative state. Totals are updated in the terminal transaction and read through the base table, with eventual read consistency. See [the data model](docs/data-model.md).
 
-There is a single entry point, `cmd/api`, built into a single image. Configuration uses go-engine `config/viper` and `config/env`:
+## Go workspace
 
-1. `deploy/config/base.yaml`, shared by every environment;
-2. `deploy/config/<env>.yaml`, where `<env>` is `INVOICE_INTAKE_ENV` (`local`, `prod`, …; required);
-3. `INVOICE_INTAKE_*` variables for every scalar setting, generated from the config struct: `aws.endpoint` → `INVOICE_INTAKE_AWS_ENDPOINT`, `queue.name` → `INVOICE_INTAKE_QUEUE_NAME`. go-engine cannot merge a YAML list with env text, so lists use a YAML reference instead, as `roles` does: `roles: "${INVOICE_INTAKE_ROLES:-api}"`.
+The workspace contains three self-contained Go modules. Each owns its entry point, configuration, image, tests, and application code. Read each module's `main.go` and its own `internal/app` to see which clients it constructs.
 
-`roles` decides what the process runs: any of `api`, `relay`, `worker`, or `worker-lambda` alone, which hands the process to the Lambda runtime. `local` runs `api,relay,worker` together, because its in-memory persistence is per process; the loader rejects memory persistence without all three. In AWS, each deployment runs the same image with one role, for example `INVOICE_INTAKE_ENV=prod INVOICE_INTAKE_ROLES=relay`.
+| Module | What it owns |
+| --- | --- |
+| [invoice-api](invoice-api/README.md) | HTTP routes, verified S3 uploads, document queries, and local infrastructure provisioning. |
+| [relay-lambda](relay-lambda/README.md) | Outbox reconciliation in DynamoDB, SQS publication, and the scheduled Lambda handler. |
+| [worker-lambda](worker-lambda/README.md) | SQS event handling, Textract, classification, and terminal writes. |
+
+The modules exchange durable DynamoDB records and versioned SQS event payloads. The API and worker each define the document and event fields they read or write. [The data model](docs/data-model.md) documents those contracts. Each module pins published go-engine versions and builds from its own directory with `GOWORK=off`. There are no local Go module replacements. `INVOICE_INTAKE_ENV` selects a profile under that module's `config/`; `INVOICE_INTAKE_*` environment variables can override scalar settings.
+
+```sh
+go build ./invoice-api/... ./relay-lambda/... ./worker-lambda/...
+```
+
+## Production topology
+
+The [CloudFormation template](deploy/template.yaml) defines a JWT-protected HTTP API Gateway and a private Fargate API service. An EventBridge rule invokes `relay-lambda` every minute by default. Each invocation drains pending dispatch signals and reconciles the registry, then returns. Lambda concurrency is limited to one. Failed publications stay in the outbox for a later tick. This schedule adds up to about one minute before a freshly queued document is published under normal conditions, with additional delay possible on retries or backlog.
+
+The SQS event source mapping invokes `worker-lambda` directly. It processes one message per invocation and caps concurrency with `WorkerConcurrency` (default 5). The worker deduplicates by logical event ID. The template includes alarms for queue age, visible DLQ messages and errors in both Lambda functions. Set `AlarmTopicArn` to notify operators.
+
+The stack takes a published Linux AMD64 API image, a VPC and private subnets across two availability zones, a trusted JWT issuer/audience/scope, separate relay and worker ZIPs in S3, and a Bedrock model or inference profile. API Gateway overwrites `X-Tenant-ID` from the verified `tenant_id` claim. Validate identity and run both Lambdas in a staging account before routing production traffic.
+
+To build the deployment artifacts without uploading them:
+
+```sh
+docker build --platform linux/amd64 -t invoice-api ./invoice-api
+for module in relay-lambda worker-lambda; do
+  bundle=$(mktemp -d)
+  GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$bundle/bootstrap" "./$module"
+  cp -R "$module/config" "$bundle/"
+  (cd "$bundle" && zip -r "$module.zip" bootstrap config)
+  printf '%s\n' "$bundle/$module.zip"
+done
+```
+
+Textract `IN_PROGRESS` retries within the delivery and job-age limits. Failed, unknown and expired jobs become terminal failures. `PARTIAL_SUCCESS` keeps the available extraction and marks it partial. The classifier uses Bedrock with IAM in the production profile. To use a running Ollama instance, choose `INVOICE_INTAKE_CLASSIFIER_PROVIDER=openai` and set `INVOICE_INTAKE_CLASSIFIER_OPENAI_ENDPOINT` and `INVOICE_INTAKE_CLASSIFIER_OPENAI_MODEL`. The shipped profiles have no secret or Parameter Store dependency. Bedrock uses IAM, local Ollama can run without credentials, and operational names already come from YAML and environment bindings.
 
 ## Run locally
 
-Requirements: Docker with Compose, `jq` and `openssl` for the demo, and the AWS Emulator image (`go-engine-aws-emulator:latest`, or set `AWS_EMULATOR_IMAGE`).
+Requirements are Docker Compose, the official AWS Emulator image (default `go-engine-aws-emulator:latest`, override with `AWS_EMULATOR_IMAGE`), and `jq` and `openssl` for the demo.
 
 ```sh
-docker compose up --build
+docker compose up --build --remove-orphans
 ```
 
-Compose starts the emulator, waits for it to be healthy, and starts the app with `INVOICE_INTAKE_ENV=local`. In local, `provision: true` makes the app create its versioned bucket, queues with redrive and table before serving. The app shares the emulator's network namespace, so `https://127.0.0.1:9297` matches the emulator certificate and presigned URLs work from your machine. API on `:8080`, `/live` and `/ready` on `:8081`.
-
-In another terminal:
+The emulator runs with SigV4 validation enabled. Compose mounts the emulator CA and generated credentials into the three services. They share its network namespace so the presigned URL works from the host. The API provisions resources and reports readiness before relay and worker-lambda start. Local provisioning creates a versioned S3 bucket, SQS with a DLQ, and DynamoDB with the `gsi1` index. The API listens on `:8080` and `/live` and `/ready` on `:8081`.
 
 ```sh
-./deploy/local/demo.sh                                              # invoice → processed (software, USD)
-./deploy/local/demo.sh test/fixtures/documents/receipt.pdf receipt  # receipt → processed (food, EUR)
-curl -s 'localhost:8080/v1/invoices?from=2026-11-01&to=2026-11-30' -H 'X-Tenant-ID: acme' | jq
-curl -s 'localhost:8080/v1/reports/monthly?month=2026-11' -H 'X-Tenant-ID: acme' | jq
+./deploy/local/demo.sh
+./deploy/local/demo.sh test/fixtures/documents/receipt.pdf receipt
+curl -fsS 'http://localhost:8080/v1/expense-documents?from=2026-11-01&to=2026-11-30' -H 'X-Tenant-ID: acme' | jq
+curl -fsS 'http://localhost:8080/v1/reports/monthly?month=2026-11' -H 'X-Tenant-ID: acme' | jq
 ```
 
-The fake extractor picks the receipt fixture when the uploaded bytes contain "receipt", otherwise the invoice fixture. It reports `IN_PROGRESS` once per job (`extractor.pending_polls`), so the SQS redelivery path runs on every document.
+### Why the Go Lambdas run in Compose
 
-To use Ollama instead of the local rules model, set `INVOICE_INTAKE_CLASSIFIER_PROVIDER=openai`, plus `INVOICE_INTAKE_CLASSIFIER_OPENAI_ENDPOINT` and `INVOICE_INTAKE_CLASSIFIER_OPENAI_MODEL`, in the `app` service.
+AWS Emulator 1.0.1046 accepted the Go worker ZIP and registered the function for both `provided.al2023` and `provided.al2`. Invocation returned `502 InvalidRuntimeException` for both runtimes. The emulator can connect SQS to a supported Lambda runtime, but this version cannot start our Go bootstrap. See the [AWS Emulator runtime issue](https://github.com/aws/aws-emulator/issues/32).
 
-### Run the tests
-
-```sh
-GOWORK=off go test ./...                     # unit tests; emulator tests skip
-docker compose up -d aws-emulator            # emulator tests:
-mkdir -p .local && docker compose cp aws-emulator:/home/emulator/.aws/emulator/9297/ca.pem .local/ca.pem
-export AWS_CA_BUNDLE=$PWD/.local/ca.pem AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_REGION=us-east-1 \
-       GO_ENGINE_AWS_EMULATOR_ENDPOINT=https://127.0.0.1:9297
-GOWORK=off go test -race ./...
-```
-
-## What is tested, and how
-
-| Area | Evidence | Command |
+| Environment | Relay | Worker |
 | --- | --- | --- |
-| Domain: states, money, anomalies, monthly report | unit tests | `GOWORK=off go test ./...` |
-| Use cases: idempotency, confirmation, MIME rejection, lost checkpoint, duplicate delivery, extraction budget, Retry-After budget, listing | in-memory store and application fakes | same |
-| HTTP: tenant, problem+json, body limits, routes | `httptest` | same |
-| Textract mapping, pagination, amounts and dates | fake async API with invoice and receipt fixtures | same |
-| LLM: prompt v1, schema, one retry on invalid output, throttling, prompt injection | `llmtest` and the rules provider | same |
-| Relay: retries, lost signals, retirement | in-memory store | same |
-| S3: presigned PUT with SHA-256, confirm, VersionID, ranged read of a version, versioning check | **AWS Emulator** | see "Run the tests" |
-| DynamoDB: durable `Stage`/`ApplyOnce`/`DispatchPage`, version conflicts, inbox replay and conflict, GSI paging, tenant-bound cursors | **AWS Emulator** | same |
-| Same message through polling (SQS on the emulator) and Lambda (`lambdatest`): same domain result, inbox deduplication and error classes | **AWS Emulator** + `lambdatest` | same |
-| End-to-end local flow (`demo.sh`) | **AWS Emulator** + fakes | see above |
-| Async Textract against AWS, Bedrock, Ollama | **opt-in, not automated yet** | point the config at real services |
+| Local | Compose builds `relay-lambda/Dockerfile` and runs the Go outbox loop against emulated DynamoDB and SQS. | Compose builds `worker-lambda/Dockerfile`. A local adapter polls emulated SQS, wraps each delivery as a Lambda event, and calls the same Go handler used in production. The adapter acknowledges successful deliveries and retries failed ones. |
+| Production | EventBridge invokes the relay Lambda on a schedule. Each invocation runs one outbox pass. | AWS Lambda's SQS event source mapping invokes the worker and handles acknowledgements and retries. |
 
-Emulator tests skip when `GO_ENGINE_AWS_EMULATOR_ENDPOINT` is unset. The emulator answers `501 NotImplemented` to `StartExpenseAnalysis`, so asynchronous Textract runs on the fake locally.
+In production, both functions use separate ZIPs with a Linux ARM64 `bootstrap` and the AWS Lambda `provided.al2023` runtime. Their Dockerfiles supply the local Compose images. See [AWS Lambda's ZIP packaging guide for Go](https://docs.aws.amazon.com/lambda/latest/dg/golang-package.html).
 
-## Pending go-engine capabilities
+The local Textract fixture reads the confirmed S3 version. It selects the receipt fixture when the file contains “receipt” and the invoice fixture otherwise. The local profile also uses a rules classifier.
 
-These are deliberately not worked around. Search the code for `TODO(go-engine`.
+## Verification
 
-| Needed | Where | Today |
-| --- | --- | --- |
-| Create the initial state without an event, with extra rows in the same transaction (`durable.Create` or similar) | `dynamo.Store.Reserve` | returns `port.ErrAwaitingEngine` (HTTP 501); the in-memory adapter implements `port.InvoiceReservations` |
-| Extra rows in `durable.Stage` and `durable.ApplyOnce` (listing, relay signal, monthly totals) | `dynamo.Store.StageQueued`, `ApplyOnce` | rows are refused with `ErrAwaitingEngine`, never written after the commit |
-| Range key conditions in `aws/table` | `listing.position` | month partitions trimmed in the application |
-| `router/middleware.LimitBody` answers an oversized `Content-Length` with a plain-text 413 | HTTP | streamed bodies get problem+json; declared lengths get the middleware's plain 413 |
+### Reproduce the local end-to-end test
 
-When the new versions ship: update `go.mod`, replace the TODOs with the published APIs, set `persistence: dynamodb` in `local.yaml`, remove the manual range trimming, and use `tabletest`/`storagetest` where they cover the cases.
+Run these commands from the repository root with Docker Compose, the AWS Emulator image, `curl`, `jq`, and `openssl` available:
+
+```sh
+docker compose up --build -d --wait
+./deploy/local/verify-flow.sh
+```
+
+The script creates an isolated test tenant, reserves and uploads a sample invoice and receipt to versioned S3, confirms both uploads, and waits for the worker to process them through the relay and SQS. It copies the emulator CA from Compose when `AWS_CA_BUNDLE` is unset. Set `API` to use a different local API address.
+
+The run with AWS Emulator **1.0.961** exited with code `0` and produced these results:
+
+| Document | Vendor | Final state | Category | Total |
+| --- | --- | --- | --- | --- |
+| Invoice | Northwind Cloud Services LLC | `processed` | `software` | USD 1,080.00 |
+| Receipt | CAFE LUNA S.A. | `processed` | `food` | EUR 23.10 |
+
+The script also confirmed the November 2026 totals in minor units, fetched the listing in two pages, and verified that reusing a cursor with another tenant returned HTTP `400`. The run used emulated S3, DynamoDB and SQS, the local SQS delivery adapter, Textract fixtures, and the rules classifier.
+
+### Build and test the Go modules
+
+```sh
+go test -race ./invoice-api/... ./relay-lambda/... ./worker-lambda/...  # emulator tests skip
+./deploy/local/verify.sh           # build, full suite with the emulator, go vet
+go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./invoice-api/... ./relay-lambda/... ./worker-lambda/...
+```
+
+The verification script copies the emulator CA and generated credentials and exports `GO_ENGINE_AWS_EMULATOR_ENDPOINT`, `AWS_CA_BUNDLE` and `AWS_SHARED_CREDENTIALS_FILE`. For an existing auth-enabled local emulator, supply those three variables when running the script.
+
+| Evidence | Coverage |
+| --- | --- |
+| AWS Emulator 1.0.961 | HTTP replay and conflicts, signed MIME and checksum enforcement, pinned reads after overwrite, transactional outbox, lost-signal recovery, SQS headers, logical redelivery, one terminal update and totals increment, paginated ranges and tenant isolation. |
+| `tabletest`, `storagetest`, `llmtest` | Adapter contracts for transactions, upload metadata and ranged reads, structured classification and throttling. |
+| SQS on the emulator plus `lambdatest` | The local event source mapping and the Lambda handler, including partial batch failures. This exercises the Go handler contract. |
+| Protocol fixtures | Emulator Textract `StartExpenseAnalysis` and `GetExpenseAnalysis` return `501` in the verified version. Local runs use Textract fixtures and the rules classifier. A signed Bedrock Runtime `Converse` call succeeds on this emulator version, which exercises its protocol response. |
+| Optional providers | Real Ollama, Bedrock, Textract on AWS and execution of the `provided.al2023` binary are separate checks. |
+
+The published Go module pins include `aws/table v0.3.0`, `aws/storage v0.3.0`, `aws/durable v0.2.0` and `config/yaml v0.1.0`.
 
 ## Layout
 
 ```
-cmd/api                                       the only entry point; roles come from configuration
-internal/domain/invoice                       aggregate, Kind, states, Money, categories, anomalies (stdlib only)
-internal/application/{port,usecase}           ports and the six use cases
-internal/adapter/{http,sqs,event,dynamo,memory,listing,relay,s3,textract,llm}
-internal/{app,config,testenv}                 assembly and local provisioning, configuration, emulator test helpers
-deploy/config/{base,local,prod}.yaml          configuration per environment
-deploy/local/demo.sh                          end-to-end demo against docker compose
-Dockerfile, docker-compose.yml                one image; local stack with the AWS Emulator
-deploy/template.yaml                          reference CloudFormation (not deployed)
-docs/adr, docs/data-model.md
+go.work                     workspace for the three independent modules
+invoice-api/                HTTP application, config and Dockerfile
+relay-lambda/               scheduled outbox publisher, config and Dockerfile
+worker-lambda/              SQS worker, config and Dockerfile
+deploy/                     production template and local verification scripts
+docs/                       wire and data contracts, architecture decisions
+docker-compose.yml          three modules connected to the local AWS Emulator
 ```
-
-Check that a clean consumer builds without workspaces or local replaces: `GOWORK=off go build ./... && GOWORK=off go vet ./...`.

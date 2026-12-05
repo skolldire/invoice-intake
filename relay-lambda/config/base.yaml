@@ -1,0 +1,22 @@
+aws:
+  region: us-east-1
+  timeout: 10s
+
+table:
+  name: invoice-intake
+
+queue:
+  name: invoice-intake-queued
+  max_message_bytes: 262144
+
+relay:
+  poll_interval: 500ms
+  reconcile_interval: 30s
+  reservation_ttl: 24h
+  page_size: 25
+
+logging:
+  level: info
+  format: json
+  redact_keys: [tax_id, prompt, document, authorization, x-amz-security-token, sha256]
+  max_value_bytes: 512

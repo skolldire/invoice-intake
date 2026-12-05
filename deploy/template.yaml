@@ -1,18 +1,62 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >
-  invoice-intake data plane: versioned document bucket, single DynamoDB table,
-  work queue with dead-letter queue, and the SQS-triggered worker Lambda.
+  invoice-intake production stack with an authenticated private ECS API,
+  a scheduled relay Lambda, and an SQS-triggered worker Lambda.
   Reference only; this repository does not deploy it.
 
 Parameters:
   Name:
     Type: String
     Default: invoice-intake
+  RelayCodeBucket:
+    Type: String
+    Description: Bucket holding the relay-lambda ZIP for provided.al2023.
+  RelayCodeKey:
+    Type: String
+  RelayScheduleExpression:
+    Type: String
+    Default: rate(1 minute)
+    Description: EventBridge schedule for sweeping the outbox.
   WorkerCodeBucket:
     Type: String
     Description: Bucket holding the worker-lambda zip (bootstrap binary for provided.al2023).
   WorkerCodeKey:
     Type: String
+  ClassifierModelId:
+    Type: String
+    Description: Bedrock model or inference profile ID available in the worker region.
+
+  ContainerImage:
+    Type: String
+    Description: Published Linux AMD64 invoice-intake image, preferably pinned by digest.
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  PrivateSubnets:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Private subnets in at least two availability zones with AWS service egress.
+  JwtIssuer:
+    Type: String
+    Description: HTTPS issuer that sets the tenant_id claim from a verified tenant assignment.
+  JwtAudience:
+    Type: String
+    MinLength: 1
+  JwtScope:
+    Type: String
+    MinLength: 1
+    Description: Required access-token scope for invoice-intake.
+  WorkerConcurrency:
+    Type: Number
+    Default: 5
+    MinValue: 2
+    MaxValue: 1000
+
+  AlarmTopicArn:
+    Type: String
+    Default: ""
+    Description: Optional SNS topic ARN for queue and worker alerts.
+
+Conditions:
+  NotifyOperators: !Not [!Equals [!Ref AlarmTopicArn, ""]]
 
 Resources:
   Documents:
@@ -74,6 +118,280 @@ Resources:
         deadLetterTargetArn: !GetAtt DeadLetterQueue.Arn
         maxReceiveCount: 25        # above process.max_attempts, so the worker decides first
 
+  Cluster:
+    Type: AWS::ECS::Cluster
+
+  TaskExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Principal: {Service: ecs-tasks.amazonaws.com}, Action: "sts:AssumeRole"}
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+
+  ApiTaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Principal: {Service: ecs-tasks.amazonaws.com}, Action: "sts:AssumeRole"}
+      Policies:
+        - PolicyName: documents
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: s3:GetBucketVersioning
+                Resource: !GetAtt Documents.Arn
+              - Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion, s3:PutObject]
+                Resource: !Sub "${Documents.Arn}/tenants/*"
+              - Effect: Allow
+                Action: [kms:Decrypt, kms:GenerateDataKey]
+                Resource: !Sub "arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*"
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub "s3.${AWS::Region}.${AWS::URLSuffix}"
+                  StringLike:
+                    "kms:EncryptionContext:aws:s3:arn": !Sub "${Documents.Arn}/tenants/*"
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:UpdateItem]
+                Resource: !GetAtt Table.Arn
+              - Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub "${Table.Arn}/index/gsi1"
+
+  RelayRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: "sts:AssumeRole"}
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+      Policies:
+        - PolicyName: outbox
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:DeleteItem]
+                Resource: !GetAtt Table.Arn
+              - Effect: Allow
+                Action: [sqs:GetQueueUrl, sqs:SendMessage]
+                Resource: !GetAtt WorkQueue.Arn
+
+  GatewayLinkSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: API Gateway VPC link
+      VpcId: !Ref VpcId
+
+  LoadBalancerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow the API Gateway VPC link to reach the private load balancer
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 80, ToPort: 80, SourceSecurityGroupId: !Ref GatewayLinkSecurityGroup}
+
+  ApiSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow the private load balancer to reach HTTP and readiness
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 8080, ToPort: 8081, SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup}
+
+  LoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Scheme: internal
+      Type: application
+      SecurityGroups: [!Ref LoadBalancerSecurityGroup]
+      Subnets: !Ref PrivateSubnets
+
+  ApiTargets:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !Ref VpcId
+      Protocol: HTTP
+      Port: 8080
+      TargetType: ip
+      HealthCheckPort: "8081"
+      HealthCheckPath: /ready
+
+  ApiListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Protocol: HTTP
+      Port: 80
+      DefaultActions:
+        - {Type: forward, TargetGroupArn: !Ref ApiTargets}
+
+  Gateway:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Ref Name
+      ProtocolType: HTTP
+
+  GatewayStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref Gateway
+      StageName: $default
+      AutoDeploy: true
+
+  GatewayAuthorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      ApiId: !Ref Gateway
+      Name: tenant-jwt
+      AuthorizerType: JWT
+      IdentitySource: [$request.header.Authorization]
+      JwtConfiguration:
+        Issuer: !Ref JwtIssuer
+        Audience: [!Ref JwtAudience]
+
+  GatewayLink:
+    Type: AWS::ApiGatewayV2::VpcLink
+    Properties:
+      Name: !Ref Name
+      SubnetIds: !Ref PrivateSubnets
+      SecurityGroupIds: [!Ref GatewayLinkSecurityGroup]
+
+  ApiIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref Gateway
+      IntegrationType: HTTP_PROXY
+      IntegrationMethod: ANY
+      IntegrationUri: !Ref ApiListener
+      ConnectionType: VPC_LINK
+      ConnectionId: !Ref GatewayLink
+      PayloadFormatVersion: "1.0"
+      RequestParameters:
+        "overwrite:path": "$request.path"
+        "overwrite:header.x-tenant-id": "$context.authorizer.claims.tenant_id"
+
+  ApiRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref Gateway
+      RouteKey: "ANY /v1/{proxy+}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref GatewayAuthorizer
+      AuthorizationScopes: [!Ref JwtScope]
+      Target: !Sub "integrations/${ApiIntegration}"
+
+  ContainerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 30
+
+  ApiTask:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      NetworkMode: awsvpc
+      RequiresCompatibilities: [FARGATE]
+      Cpu: "256"
+      Memory: "512"
+      RuntimePlatform: {CpuArchitecture: X86_64, OperatingSystemFamily: LINUX}
+      ExecutionRoleArn: !GetAtt TaskExecutionRole.Arn
+      TaskRoleArn: !GetAtt ApiTaskRole.Arn
+      ContainerDefinitions:
+        - Name: api
+          Image: !Ref ContainerImage
+          Essential: true
+          PortMappings:
+            - {ContainerPort: 8080}
+            - {ContainerPort: 8081}
+          Environment:
+            - {Name: INVOICE_INTAKE_ENV, Value: prod}
+            - {Name: INVOICE_INTAKE_AWS_REGION, Value: !Ref "AWS::Region"}
+            - {Name: INVOICE_INTAKE_STORAGE_BUCKET, Value: !Ref Documents}
+            - {Name: INVOICE_INTAKE_TABLE_NAME, Value: !Ref Table}
+            - {Name: INVOICE_INTAKE_QUEUE_NAME, Value: !GetAtt WorkQueue.QueueName}
+            - {Name: INVOICE_INTAKE_DEAD_LETTER_QUEUE_NAME, Value: !GetAtt DeadLetterQueue.QueueName}
+            - Name: INVOICE_INTAKE_PUBLIC_HOST
+              Value: !Sub "${Gateway}.execute-api.${AWS::Region}.${AWS::URLSuffix}"
+            - Name: INVOICE_INTAKE_INTERNAL_HOST
+              Value: !GetAtt LoadBalancer.DNSName
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref ContainerLogs
+              awslogs-region: !Ref "AWS::Region"
+              awslogs-stream-prefix: api
+
+  ApiService:
+    Type: AWS::ECS::Service
+    DependsOn: ApiListener
+    Properties:
+      Cluster: !Ref Cluster
+      LaunchType: FARGATE
+      TaskDefinition: !Ref ApiTask
+      DesiredCount: 2
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets: !Ref PrivateSubnets
+          SecurityGroups: [!Ref ApiSecurityGroup]
+      HealthCheckGracePeriodSeconds: 30
+      LoadBalancers:
+        - {ContainerName: api, ContainerPort: 8080, TargetGroupArn: !Ref ApiTargets}
+
+  Relay:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${Name}-relay"
+      Runtime: provided.al2023
+      Architectures: [arm64]
+      Handler: bootstrap
+      Timeout: 45
+      MemorySize: 256
+      ReservedConcurrentExecutions: 1
+      Role: !GetAtt RelayRole.Arn
+      Code: {S3Bucket: !Ref RelayCodeBucket, S3Key: !Ref RelayCodeKey}
+      Environment:
+        Variables:
+          INVOICE_INTAKE_ENV: prod
+          INVOICE_INTAKE_AWS_REGION: !Ref "AWS::Region"
+          INVOICE_INTAKE_CONFIG_DIR: config
+          INVOICE_INTAKE_TABLE_NAME: !Ref Table
+          INVOICE_INTAKE_QUEUE_NAME: !GetAtt WorkQueue.QueueName
+
+  RelaySchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      ScheduleExpression: !Ref RelayScheduleExpression
+      State: ENABLED
+      Targets:
+        - Id: Relay
+          Arn: !GetAtt Relay.Arn
+          RetryPolicy:
+            MaximumRetryAttempts: 0
+
+  RelaySchedulePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref Relay
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt RelaySchedule.Arn
+
+  RelayInvocationConfig:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref Relay
+      Qualifier: "$LATEST"
+      MaximumRetryAttempts: 0
+
   WorkerRole:
     Type: AWS::IAM::Role
     Properties:
@@ -82,7 +400,7 @@ Resources:
         Statement:
           - { Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: sts:AssumeRole }
       ManagedPolicyArns:
-        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
       Policies:
         - PolicyName: worker
           PolicyDocument:
@@ -95,11 +413,19 @@ Resources:
                 Action: [sqs:SendMessage, sqs:GetQueueUrl]
                 Resource: !GetAtt DeadLetterQueue.Arn
               - Effect: Allow
-                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:TransactWriteItems, dynamodb:PutItem, dynamodb:DeleteItem]
-                Resource: [!GetAtt Table.Arn, !Sub "${Table.Arn}/index/*"]
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem]
+                Resource: !GetAtt Table.Arn
               - Effect: Allow
                 Action: [s3:GetObject, s3:GetObjectVersion, s3:PutObject]
                 Resource: !Sub "${Documents.Arn}/tenants/*"
+              - Effect: Allow
+                Action: [kms:Decrypt, kms:GenerateDataKey]
+                Resource: !Sub "arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*"
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub "s3.${AWS::Region}.${AWS::URLSuffix}"
+                  StringLike:
+                    "kms:EncryptionContext:aws:s3:arn": !Sub "${Documents.Arn}/tenants/*"
               - Effect: Allow
                 Action: [textract:StartExpenseAnalysis, textract:GetExpenseAnalysis]
                 Resource: "*"
@@ -120,10 +446,11 @@ Resources:
       Code: { S3Bucket: !Ref WorkerCodeBucket, S3Key: !Ref WorkerCodeKey }
       Environment:
         Variables:
-          # The zip holds the binary as "bootstrap" and deploy/config next to it.
+          # The zip holds the binary as "bootstrap" and config next to it.
           INVOICE_INTAKE_ENV: prod
-          INVOICE_INTAKE_ROLES: worker-lambda
-          INVOICE_INTAKE_CONFIG_DIR: deploy/config
+          INVOICE_INTAKE_AWS_REGION: !Ref "AWS::Region"
+          INVOICE_INTAKE_CLASSIFIER_BEDROCK_MODEL_ID: !Ref ClassifierModelId
+          INVOICE_INTAKE_CONFIG_DIR: config
           INVOICE_INTAKE_STORAGE_BUCKET: !Ref Documents
           INVOICE_INTAKE_QUEUE_NAME: !GetAtt WorkQueue.QueueName
           INVOICE_INTAKE_DEAD_LETTER_QUEUE_NAME: !GetAtt DeadLetterQueue.QueueName
@@ -134,10 +461,77 @@ Resources:
     Properties:
       EventSourceArn: !GetAtt WorkQueue.Arn
       FunctionName: !Ref Worker
-      BatchSize: 5
+      BatchSize: 1
+      ScalingConfig:
+        MaximumConcurrency: !Ref WorkerConcurrency
       FunctionResponseTypes: [ReportBatchItemFailures]   # lambdaevents.SQS returns partial batch failures
 
+  QueueAgeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The oldest visible work item is more than 15 minutes old.
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions:
+        - {Name: QueueName, Value: !GetAtt WorkQueue.QueueName}
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 3
+      Threshold: 900
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [NotifyOperators, [!Ref AlarmTopicArn], !Ref "AWS::NoValue"]
+
+  DeadLetterAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: A delivery needs investigation before replay.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - {Name: QueueName, Value: !GetAtt DeadLetterQueue.QueueName}
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [NotifyOperators, [!Ref AlarmTopicArn], !Ref "AWS::NoValue"]
+
+  WorkerErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Lambda invocations failed or timed out.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - {Name: FunctionName, Value: !Ref Worker}
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 3
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [NotifyOperators, [!Ref AlarmTopicArn], !Ref "AWS::NoValue"]
+
+  RelayErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: A scheduled relay invocation failed or timed out.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - {Name: FunctionName, Value: !Ref Relay}
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [NotifyOperators, [!Ref AlarmTopicArn], !Ref "AWS::NoValue"]
+
 Outputs:
+  ApiEndpoint: { Value: !GetAtt Gateway.ApiEndpoint }
   Bucket: { Value: !Ref Documents }
   Table: { Value: !Ref Table }
   Queue: { Value: !GetAtt WorkQueue.QueueName }

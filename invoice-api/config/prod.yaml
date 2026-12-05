@@ -1,0 +1,7 @@
+http:
+  allowed_hosts:
+    - "${INVOICE_INTAKE_PUBLIC_HOST:-invoices.example.com}"
+    - "${INVOICE_INTAKE_INTERNAL_HOST:-invoices.example.com}"
+
+logging:
+  level: info
